@@ -107,7 +107,7 @@ function rxOf(list) {
   list.forEach(l => { const e = RXLEG[l.reaction] || l.reaction || '❤️'; rxs[e] = (rxs[e] || 0) + 1; if (l.user_id === S.user.id) mine = e; });
   return { rxs, react: mine, liked: !!mine, likes: list.length };
 }
-const POSTCOLS = 'id,user_id,content,created_at,media_url,media_type,visibility,pinned_at,allow_download,edited_at,allowed_reactions,comments_enabled,repost_of,product_id,is_paid_promo,place,repost_video_id';
+const POSTCOLS = 'id,user_id,content,created_at,media_url,media_type,visibility,pinned_at,allow_download,edited_at,allowed_reactions,comments_enabled,repost_of,product_id,is_paid_promo,place,repost_video_id,comment_audience';
 async function hydratePosts(posts) {
   const ids = posts.map(p => p.id);
   let likes = [], cms = [], pm = [];
@@ -153,7 +153,7 @@ async function hydratePosts(posts) {
     if (cids.length) {
       const { data: cl } = await sb.from('comment_likes').select('comment_id,user_id,emoji').in('comment_id', cids); const by = {};
       (cl || []).forEach(l => { (by[l.comment_id] = by[l.comment_id] || []).push(l); });
-      out.forEach(p => p.cm.forEach(c => { const a = by[c.id] || [], rx = {}; a.forEach(l => { rx[l.emoji || '❤️'] = (rx[l.emoji || '❤️'] || 0) + 1; }); const me = a.find(l => l.user_id === S.user.id); c.rx = rx; c.my = me ? (me.emoji || '❤️') : null; c.likes = a.length; c.liked = !!me; }));
+      out.forEach(p => p.cm.forEach(c => { const a = by[c.id] || [], rx = {}; a.forEach(l => { rx[l.emoji || '❤️'] = (rx[l.emoji || '❤️'] || 0) + 1; }); const me = a.find(l => l.user_id === S.user.id); c.rx = rx; c.my = me ? (me.emoji || '❤️') : null; c.likes = a.length; c.liked = !!me; c.lbc = a.some(l => l.user_id === p.uid); c.crep = p.cm.some(x => x.pid === c.id && x.uid === p.uid); }));
     }
   } catch (e) {}
   const vids = [...new Set(posts.map(p => p.repost_video_id).filter(Boolean))];
@@ -199,7 +199,7 @@ async function loadProducts() {
     id: p.id, title: p.title, price: p.price, cur: p.currency, opt: p.price_type, cat: p.category,
     sid: p.seller_id, who: nameOf(p.seller_id), desc: p.description || '', h: hue(p.id + p.title),
     media: safeUrl(p.image_url) ? { type: 'image', url: p.image_url } : null,
-    at: p.created_at, cond: p.condition, brand: p.brand, model: p.model, origin: p.origin_country, modes: p.sale_modes || ['retail'],
+    at: p.created_at, disc: p.discount_pct || 0, discUntil: p.discount_until, boosted: p.boosted_until, lat: p.lat, lng: p.lng, place: p.place_name, kind: p.listing_kind || 'sale', rentDay: p.rent_price_day, deposit: p.rent_deposit, cond: p.condition, brand: p.brand, model: p.model, origin: p.origin_country, modes: p.sale_modes || ['retail'],
     pmin: p.min_price, pmax: p.max_price, moq: p.moq || 1, stock: p.stock, tiers: Array.isArray(p.price_tiers) ? p.price_tiers : [],
     sample: p.sample_price, prep: p.prep_days, attrs: p.item_attributes || {}
   }));
@@ -399,7 +399,7 @@ async function enter(user) {
   clearInterval(S.liveT); S.liveT = setInterval(() => { if (S.user && S.tab === 'home' && !$('#over').innerHTML && !S.live && document.visibilityState === 'visible') loadLive().then(afterBg).catch(() => {}); }, 30000);
   if (!store.get('kihelp.tipReact')) { store.set('kihelp.tipReact', '1'); setTimeout(() => toast('Tip: press and hold the heart to pick a reaction'), 3000); }
   hideAuth(); S.tab = S.focusVideo ? 'video' : (S.restoreTab || 'home'); S.restoreTab = null;
-  loadFx(); loadSocial(); setTimeout(checkDeletion, 900); try { sb.rpc('publish_my_due_drafts').then(() => {}, () => {}); } catch (e) {} render(); refresh();
+  loadFx(); loadSocial(); checkPendingTopup(); setTimeout(checkDeletion, 900); try { sb.rpc('publish_my_due_drafts').then(() => {}, () => {}); } catch (e) {} render(); refresh();
   if (S.focusPost) { const pid = S.focusPost; S.focusPost = null; openPost(pid); }
   if (S.pendingRoute) { const h = S.pendingRoute; S.pendingRoute = null; setTimeout(() => routeHash(h), 400); }
   if (S.focusGroup) { const gid = S.focusGroup; S.focusGroup = null; openGroup(gid); }
@@ -450,12 +450,13 @@ function mediaBlock(p) {
     if (S.saver && !S.loaded.has(key)) return `<div class="pit"><button class="ph saverph" style="--h:200;width:100%;height:100%;min-height:200px" data-a="load" data-id="${key}">Tap to load ${it.type}<br><small>Data saver is on</small></button></div>`;
     if (it.type === 'audio') return `<div class="pit paud"><audio controls preload="metadata" src="${esc(it.url)}"></audio></div>`;
     return it.type === 'video'
-      ? `<div class="pit pvid"><video src="${esc(it.url)}#t=0.1" muted playsinline preload="metadata" data-a="pvplay" data-id="${p.id}" data-i="${i}"></video><button class="pvplay" data-a="pvplay" data-id="${p.id}" data-i="${i}" aria-label="Play video">▶</button></div>`
+      ? `<div class="pit pvid"><video src="${esc(it.url)}#t=0.1" muted loop playsinline preload="metadata" data-a="pvplay" data-id="${p.id}" data-i="${i}"></video><button class="pvmute" data-a="pvmute" aria-label="Sound">${S.feedMuted === false ? '🔊' : '🔇'}</button></div>`
       : `<div class="pit"><img src="${esc(it.url)}" alt="" loading="lazy" data-dt="p" data-id="${p.id}" data-i="${i}">${tagChips(p, i)}</div>`;
   };
-  return `<div class="pcar ${single ? 'single' : ''}"><div class="rail">${m.map(item).join('')}</div>${single ? '' : `<span class="pcount">1 / ${m.length}</span>`}</div>${single ? '' : `<div class="pdots">${m.map((_, i) => `<i class="${i === 0 ? 'on' : ''}"></i>`).join('')}</div>`}`;
+  return `<div class="pcar ${single ? 'single' : ''}${m[0] && m[0].type === 'video' ? ' vidc' : ''}"><div class="rail">${m.map(item).join('')}</div>${single ? '' : `<span class="pcount">1 / ${m.length}</span>`}</div>${single ? '' : `<div class="pdots">${m.map((_, i) => `<i class="${i === 0 ? 'on' : ''}"></i>`).join('')}</div>`}`;
 }
 function cText(c, kp) {
+  if (/^(\p{Extended_Pictographic}\ufe0f?\u200d?){1,3}$/u.test((c.t || '').trim())) return `<div class="bigemoji">${esc(c.t.trim())}</div>`;
   if (c.mu && /^(🎤 Voice message|🎥 Video message|🎬 Video|📷 Photo)$/.test(c.t || '')) return '';
   const key = (kp || 'c') + c.id, shown = txShow(key, c.t), long = shown.length > 200 || (shown.match(/\n/g) || []).length >= 4, open = S.xp.has(key);
   return `<div class="ctext${long && !open ? ' clamp' : ''}">${fmtText(shown)}</div>${long ? `<button class="seemore" data-a="xmore" data-k="${key}" style="padding-inline:0">${open ? 'See less' : 'See more'}</button>` : ''}${txLink(key, c.t)}`;
@@ -467,12 +468,12 @@ function crxHTML(c, o) {
 }
 function cRowShared(c, o) {
   const v = o.kind === 'v';
-  return `<div class="cmt${o.sub ? ' sub' : ''}${c.pin ? ' pinned' : ''}"><button class="cav" data-a="user" data-id="${c.uid}" aria-label="Profile">${avOf(c.uid, o.sub ? 26 : 34)}</button><div class="cbody"><div class="chead"><b>${esc(c.w)}</b>${vBadge(c.uid)}${c.uid === o.ownerId ? '<span class="cbadge">Creator</span>' : ''}${c.pin ? '<span class="cpin">📌 Pinned</span>' : ''}<span class="ls">${ago(c.at)}</span></div>${cText(c, v ? 'vc' : 'c')}${cmMedia(c)}
+  return `<div class="cmt${o.sub ? ' sub' : ''}${c.pin ? ' pinned' : ''}"><button class="cav" data-a="user" data-id="${c.uid}" aria-label="Profile">${avOf(c.uid, o.sub ? 26 : 34)}</button><div class="cbody"><div class="chead"><b>${esc(c.w)}</b>${vBadge(c.uid)}${c.uid === o.ownerId ? '<span class="cbadge">Creator</span>' : ''}${c.pin ? '<span class="cpin">📌 Pinned</span>' : ''}${c.lbc ? '<span class="lbc">♥ by creator</span>' : ''}<span class="ls">${ago(c.at)}</span></div>${cText(c, v ? 'vc' : 'c')}${cmMedia(c)}
     <div class="cact"><button data-a="${v ? 'vcreply' : 'creply'}" data-id="${c.id}" data-p="${o.pid}">Reply</button><button data-a="${v ? 'vcmore' : 'cmore'}" data-id="${c.id}" data-p="${o.pid}" aria-label="More options">···</button></div></div>${crxHTML(c, o)}</div>`;
 }
 function commentsHTML(p) {
   const sortNew = S.cmSort === 'new', t0 = c => new Date(c.at).getTime();
-  const top = p.cm.filter(c => !c.pid).sort((a, b) => (b.pin ? 1 : 0) - (a.pin ? 1 : 0) || (sortNew ? t0(b) - t0(a) : ((b.likes || 0) - (a.likes || 0) || t0(a) - t0(b))));
+  const top = p.cm.filter(c => !c.pid).sort((a, b) => (b.pin ? 1 : 0) - (a.pin ? 1 : 0) || (sortNew ? t0(b) - t0(a) : (cScore(b) - cScore(a) || t0(a) - t0(b))));
   const kids = c => p.cm.filter(x => x.pid === c.id);
   const row = (c, sub) => (S.editC && S.editC.id === c.id)
     ? `<div class="cmt${sub ? ' sub' : ''}"><input id="ec${c.id}" value="${esc(c.t)}" maxlength="1000"><div class="crow"><button class="btn sm2" data-a="csave" data-id="${c.id}" data-p="${p.id}">Save</button><button class="btn alt sm2" data-a="ccancel">Cancel</button></div></div>`
@@ -543,7 +544,7 @@ function viewVideo() {
     return `<section class="vid" data-vid="${v.id}">
       <video data-dt="v" data-id="${v.id}" data-vid="${v.id}" src="${esc(v.url)}" ${S.vauto ? '' : 'loop'} playsinline preload="${S.saver ? 'none' : 'metadata'}"></video>
       ${S.saver && !v.pv && !S.loaded.has('v' + v.id) ? `<button class="vplay" data-a="vplay" data-id="${v.id}">Tap to play<br><small>Data saver is on</small></button>` : ''}
-      <div class="vinfo">${v.repBy ? `<div class="vrepby">🔁 ${esc(nameOf(v.repBy))} reposted</div>` : ''}<b>${esc(nameOf(v.uid))}${vBadge(v.uid)}${p.username ? ' <span style="font-weight:500;opacity:.85">@' + esc(p.username) + '</span>' : ''}</b>
+      <div class="vinfo">${v.repBy ? `<div class="vrepby">🔁 ${esc(nameOf(v.repBy))} reposted</div>` : ''}<b>${esc(nameOf(v.uid))}${vBadge(v.uid)}</b>
         ${v.cap ? `<p>${esc(v.cap)}</p>` : ''}<div style="font-size:13px;opacity:.85;margin-top:4px" ${v.pv ? '' : `data-views="${v.id}"`}>${v.pv ? '' : v.views + ' views'}${v.at ? (v.pv ? '' : ' · ') + fmtDate(v.at) : ''}</div></div>
       <div class="vacts">
         <div class="vav"><button class="va" data-a="user" data-id="${v.uid}" aria-label="Creator">${avOf(v.uid, 48)}</button>${!own && !S.following.has(v.uid) ? `<button class="vplus" data-a="qfollow" data-id="${v.uid}" aria-label="Follow ${esc(nameOf(v.uid))}">${S.requested.has(v.uid) ? '✓' : '+'}</button>` : ''}</div>
@@ -583,12 +584,12 @@ function listingCard(l) {
   const out = l.stock != null && l.stock <= 0, wh = (l.modes || []).indexOf('wholesale') >= 0;
   return `<div class="lc"><div class="lm" data-a="listing" data-id="${l.id}" role="button" tabindex="0">
       ${l.media ? smedia(l.media, '', 'l' + l.id) : `<div class="ph" style="--h:${l.h}"></div>`}
-      <span class="tag">${out ? 'Out of stock' : (wh ? 'Wholesale' : (OPT[l.opt] || l.opt))}</span></div>
+      <span class="tag">${out ? 'Out of stock' : (boostOn(l) ? 'Sponsored' : (wh ? 'Wholesale' : (OPT[l.opt] || l.opt)))}</span>${discOn(l) ? `<span class="disctag">-${l.disc}%</span>` : ''}</div>
     <button class="sv ${S.saved.has(l.id) ? 'on' : ''}" data-a="save" data-id="${l.id}" aria-label="Save item">${I.save}</button>
     <button class="lt" data-a="listing" data-id="${l.id}" style="display:block;width:100%">${esc(l.title)}</button>
-    <div class="lp">${price}</div>${(l.moq || 1) > 1 ? `<div class="ls">Min. order ${l.moq}</div>` : ''}<div class="ls">${esc(l.who)} · ${l.cond ? esc(cap(l.cond)) + ' · ' : ''}${esc(l.cat)}</div></div>`;
+    <div class="lp">${discOn(l) ? `<s class="was">${fmt(l.price, l.cur)}</s> ` : ''}${discOn(l) ? fmt(Math.round(l.price * (100 - l.disc)) / 100, l.cur) : price}</div>${(l.moq || 1) > 1 ? `<div class="ls">Min. order ${l.moq}</div>` : ''}<div class="ls">${esc(l.who)} · ${l.cond ? esc(cap(l.cond)) + ' · ' : ''}${esc(l.cat)}</div></div>`;
 }
-function gridHTML() {
+function gridHTML0() {
   const q = S.q.trim().toLowerCase();
   const items = S.products.filter(l => (S.cat === 'All' || l.cat === S.cat) && (S.opt === 'all' || l.opt === S.opt) && (!S.mmode || S.mmode === 'all' || (l.modes || ['retail']).indexOf(S.mmode) >= 0) && (!q || l.title.toLowerCase().includes(q)));
   if (!items.length) return `<div class="empty">${S.products.length ? 'No items match. Clear the filters.' : 'No items for sale yet. Tap + below to sell the first item.'}</div>`;
@@ -603,7 +604,7 @@ function viewMarket() {
   const fresh = S.products.slice(0, 12);
   const rail = L => `<div class="mrail">${L.map(l => `<button class="mcard" data-a="listing" data-id="${l.id}"><span class="mimg">${l.media ? `<img src="${esc(l.media.url)}" alt="" loading="lazy">` : '<span class="ph0">🛍️</span>'}</span><b>${fmt(l.price, l.cur)}</b><small>${esc(l.title)}</small>${(l.moq || 1) > 1 ? `<em>Min. ${l.moq}</em>` : ''}</button>`).join('')}</div>`;
   return `<div class="mkhead"><div class="mksearch"><span aria-hidden="true">🔎</span><input id="q" type="search" placeholder="Search products, brands, suppliers" value="${esc(S.q)}" aria-label="${tr('search')}"></div><button class="mkcart" data-a="cartopen" aria-label="Cart">🛒${S.cart.length ? `<i>${S.cart.length}</i>` : ''}</button></div>
-    <div class="mkquick">${[['🧾', 'Orders', 'openorders'], ['📨', 'Quotes', 'rfqhub'], ['💝', 'Lists', 'listshub'], ['🚚', 'Delivery', 'deliverhub'], ['🏪', 'My shop', 'myshop']].map(([e, l, a]) => `<button data-a="${a}"><span>${e}</span><small>${l}</small></button>`).join('')}</div>
+    <div class="mkquick">${[['🧾', 'Orders', 'openorders'], ['📨', 'Quotes', 'rfqhub'], ['💝', 'Lists', 'listshub'], ['🚚', 'Delivery', 'deliverhub'], ['🏪', 'My shop', 'myshop'], ['💳', 'Wallet', 'moneyhub'], ['🔑', 'Rentals', 'rentalhub'], ['👥', 'Group buy', 'gbhub']].map(([e, l, a]) => `<button data-a="${a}"><span>${e}</span><small>${l}</small></button>`).join('')}</div>
     ${plain ? `<div class="mkbanners"><button class="mkban b1" data-a="mmode" data-id="wholesale"><b>Wholesale prices</b><small>Buy in bulk and pay less per item</small><span>Shop now ›</span></button><button class="mkban b2" data-a="cnew" data-id="sell"><b>Sell on KiHelp</b><small>List your items in minutes</small><span>Start selling ›</span></button><button class="mkban b3" data-a="rfqnew"><b>Request a quote</b><small>Let suppliers compete for your order</small><span>Ask now ›</span></button></div>` : ''}
     <div class="mkcats" id="cats">${catChips()}</div>
     <div class="chips mkmodes">${[['all', 'All'], ['retail', 'Retail'], ['wholesale', 'Wholesale'], ['custom', 'Custom-made']].map(([k, l]) => `<button class="chip ${(S.mmode || 'all') === k ? 'on' : ''}" data-a="mmode" data-id="${k}">${l}</button>`).join('')}</div><div class="chips" id="opts">${optChips()}</div>
@@ -664,16 +665,21 @@ async function countView(id) {
 }
 const videoDuration = url => new Promise(res => { const v = document.createElement('video'); v.preload = 'metadata'; v.onloadedmetadata = () => res(v.duration); v.onerror = () => res(NaN); v.src = url; });
 function paintLike(v) { const b = document.querySelector(`[data-lk="${v.id}"]`); if (b) { b.classList.toggle('on', v.liked); b.querySelector('.n').textContent = v.likes; } }
-function vcRows() { const v = S.videos.find(x => x.id === S.vcOpen); return (S.vcm || []).length ? S.vcm.map(c => cRowShared(c, { sub: false, ownerId: v ? v.uid : null, pid: c.vid, kind: 'v' })).join('') : '<div class="empty" style="padding:40px 16px">No comments yet.<br>Be the first to comment.</div>'; }
-function paintVList() { const box = $('#vcl'); if (box) box.innerHTML = vcRows(); }
+function vcRows() {
+  const v = S.videos.find(x => x.id === S.vcOpen), all = S.vcm || [];
+  if (!all.length) return '<div class="empty" style="padding:40px 16px">No comments yet.<br>Be the first to comment.</div>';
+  const kids = c => all.filter(x => x.pid === c.id);
+  return all.filter(c => !c.pid).map(c => { const ks = kids(c), open = S.vcExp.has(c.id); return cRowShared(c, { sub: false, ownerId: v ? v.uid : null, pid: c.vid, kind: 'v' }) + (ks.length ? (open ? ks.map(k => cRowShared(k, { sub: true, ownerId: v ? v.uid : null, pid: k.vid, kind: 'v' })).join('') + `<button class="vrep" data-a="vcexp" data-id="${c.id}">Hide replies</button>` : `<button class="vrep" data-a="vcexp" data-id="${c.id}">View ${ks.length} repl${ks.length === 1 ? 'y' : 'ies'}</button>`) : ''); }).join('');
+}
+function paintVList() { const box = $('#vcl'); if (box) box.innerHTML = vcRows(); const i = $('#vci'); if (i) i.placeholder = S.vcParent && S.vcParent.v === S.vcOpen ? 'Reply to ' + S.vcParent.name + '...' : 'Add a comment...'; }
 async function paintVComments(id) {
-  const { data, error } = await sb.from('video_comments').select('id,user_id,content,created_at').eq('video_id', id).order('created_at', { ascending: true }).limit(100);
+  const { data, error } = await sb.from('video_comments').select('id,user_id,content,created_at,parent_id').eq('video_id', id).order('created_at', { ascending: true }).limit(200);
   const box = $('#vcl'); if (!box) return;
   if (error) { box.textContent = 'Could not load comments.'; return; }
   await loadProfiles(data.map(c => c.user_id));
   let lk = []; if (data.length) { try { const r = await sb.from('video_comment_likes').select('comment_id,user_id,emoji').in('comment_id', data.map(c => c.id)); lk = r.data || []; } catch (e) {} }
-  S.vcm = data.map(c => { const a = lk.filter(l => l.comment_id === c.id), rx = {}; a.forEach(l => { rx[l.emoji || '❤️'] = (rx[l.emoji || '❤️'] || 0) + 1; }); const me = a.find(l => l.user_id === S.user.id); return { id: c.id, uid: c.user_id, w: nameOf(c.user_id), t: c.content, at: c.created_at, rx, my: me ? (me.emoji || '❤️') : null, likes: a.length, vid: id }; });
-  S.vcOpen = id; box.innerHTML = vcRows();
+  S.vcm = data.map(c => { const a = lk.filter(l => l.comment_id === c.id), rx = {}; a.forEach(l => { rx[l.emoji || '❤️'] = (rx[l.emoji || '❤️'] || 0) + 1; }); const me = a.find(l => l.user_id === S.user.id); return { id: c.id, uid: c.user_id, w: nameOf(c.user_id), t: c.content, at: c.created_at, pid: c.parent_id, rx, my: me ? (me.emoji || '❤️') : null, likes: a.length, vid: id }; });
+  S.vcOpen = id; paintVList();
   const v = S.videos.find(x => x.id === id); if (v) { v.cc = data.length; const el = document.querySelector(`[data-cc="${id}"]`); if (el) el.textContent = data.length; }
 }
 
@@ -1119,6 +1125,7 @@ async function openShare(kind, id) {
   const fw = kind === 'msg', gi = kind === 'group', gs = kind === 'post' || kind === 'video';
   sheet(`<h2>${fw ? 'Forward to' : gi ? 'Invite to group' : 'Share'}</h2>
     ${kind === 'post' ? `<button class="optrow" data-a="repost" data-id="${id}">🔁 Repost to my profile</button>` : ''}
+    <button class="optrow" data-a="copylink" data-k="${kind}" data-id="${id}">🔗 Copy link</button>
     ${fw ? '' : `<button class="optrow" data-a="shext">${gi ? 'Share link outside KiHelp' : 'Share outside KiHelp'} ${I.share}</button>
     <div class="lbl" style="padding:14px 4px 6px">Send to someone on KiHelp</div>`}
     <input id="shq" placeholder="Search name or @username" maxlength="60" autocomplete="off">
@@ -1485,7 +1492,7 @@ function editImage(file, opts) {
 }
 
 /* ---------- groups and events ---------- */
-const composerBox = () => `<button class="composer" data-a="newpost">${avOf(S.user.id, 40)}<span class="cp">${esc(tr('mind'))}</span></button>`;
+const composerBox = () => `<div class="comprow">${livePill()}<button class="composer" data-a="newpost">${avOf(S.user.id, 40)}<span class="cp">${esc(tr('mind'))}</span></button></div>`;
 const quickRow = () => `<div class="quick"><button class="chip" data-a="groups">👥 Groups</button><button class="chip" data-a="events">📅 Events</button></div>`;
 const gav = (g, size) => av(g.name, g.id, size, safeUrl(g.avatar_url));
 const privIcon = p => `<span class="vis" title="${p === 'private' ? 'Private' : 'Public'}">${p === 'private' ? I.lock : I.globe}</span>`;
@@ -1612,12 +1619,12 @@ function paintGroupTab() {
       <p class="ls" style="margin-top:8px">Created ${esc(new Date(g.created_at).toLocaleDateString([], { year: 'numeric', month: 'short', day: 'numeric' }))} · Owner: ${esc(nameOf(g.owner_id))}</p></div>`;
   }
 }
-async function loadGroupMsgs() {
+async function loadGroupMsgs0() {
   const G = S.g; if (!G) return;
-  const { data, error } = await sb.from('group_messages').select('id,sender_id,body,created_at,edited_at,deleted_at').eq('group_id', G.id).order('created_at', { ascending: true }).limit(200);
+  const { data, error } = await sb.from('group_messages').select('id,sender_id,body,created_at,edited_at,deleted_at,media_url,media_type,reply_to').eq('group_id', G.id).order('created_at', { ascending: true }).limit(200);
   if (error || !S.g || S.g.id !== G.id) return;
   await loadProfiles(data.map(m => m.sender_id));
-  const msgs = data.map(m => ({ id: m.id, uid: m.sender_id, t: m.deleted_at ? '' : m.body, at: m.created_at, ed: !!m.edited_at, del: !!m.deleted_at }));
+  const msgs = data.map(m => ({ id: m.id, uid: m.sender_id, t: m.deleted_at ? '' : m.body, at: m.created_at, ed: !!m.edited_at, del: !!m.deleted_at, mu: m.deleted_at ? null : m.media_url, mt: m.media_type, rp: m.reply_to }));
   const sig = a => a.map(m => m.id + (m.ed ? 'e' : '') + (m.del ? 'd' : '') + (m.read ? 'r' : '')).join(',');
   if (sig(msgs) !== sig(G.msgs.filter(m => m.id))) { G.msgs = msgs; paintGroupMsgs(); }
 }
@@ -1626,7 +1633,7 @@ function gbubble(m) {
   if (m.del) return `<div class="${cls} del">Message deleted</div>`;
   const sm = SHARE_RE.exec(m.t || '');
   const body = sm ? `<button class="sharecardb" data-a="openshared" data-k="${sm[1].toLowerCase()}" data-id="${sm[2]}"><span><b>${shareLabel(sm[1])}</b><br><small>Tap to open</small></span></button>` : `<div class="bt clamp${S.xp.has('g' + m.id) ? ' open' : ''}" data-xk="g${m.id}">${fmtText(txShow('g' + m.id, m.t))}</div>${txLink('g' + m.id, m.t)}`;
-  const core = `<div class="${cls}"${m.id ? ` data-a="gmmenu" data-id="${m.id}"` : ''}>${m.mu ? cmMedia(m) : ''}${m.mu && /^(🎤|🎬|📷|🎥) /.test(m.t) ? '' : body}<small class="meta">${m.ed ? 'edited · ' : ''}${hm(m.at)}</small></div>`;
+  const core = `<div class="${cls}"${m.id ? ` data-a="gmmenu" data-id="${m.id}"` : ''}>${m.rp ? gQuote(m) : ''}${m.mu ? cmMedia(m) : ''}${m.mu && /^(🎤|🎬|📷|🎥) /.test(m.t) ? '' : body}<small class="meta">${m.ed ? 'edited · ' : ''}${hm(m.at)}</small>${gChips(m)}</div>`;
   if (mine) return core;
   return `<div class="mrow">${avOf(m.uid, 30)}<div class="mcol"><div class="gn">${esc(nameOf(m.uid))}</div>${core}</div></div>`;
 }
@@ -1842,6 +1849,9 @@ function routeHash(h) {
   else if ((m = h.match(/^#c=([0-9a-f-]{36})$/i))) openThread(m[1]);
   else if ((m = h.match(/^#u=([0-9a-f-]{36})$/i))) openUser(m[1]);
   else if ((m = h.match(/^#w=([0-9a-f-]{36})$/i))) openWishlist(m[1]);
+  else if ((m = h.match(/^#e=([0-9a-f-]{36})$/i))) openEvent(m[1]);
+  else if ((m = h.match(/^#t=([0-9a-f]{20,40})$/i))) openTripPublic(m[1]);
+  else if ((m = h.match(/^#m=(\d+)$/))) openListingById(+m[1]);
   else if ((m = h.match(/^#call=([0-9a-f-]{36})$/i))) checkCall(m[1]);
   else if (h === '#n=alerts') { $('#over').innerHTML = ''; closeSheet(); S.tab = 'alerts'; render(); refresh(); }
 }
@@ -2051,11 +2061,16 @@ function paintLive() {
 async function addLiveMsg(row) {
   const L = S.live; if (!L || L.id !== row.stream_id) return;
   await loadProfiles([row.user_id]); if (L.msgs.some(m => m.id === row.id)) return;
-  L.msgs.push({ id: row.id, uid: row.user_id, t: row.body }); if (L.msgs.length > 60) L.msgs.shift(); paintLiveMsgs();
+  const m = { id: row.id, uid: row.user_id, t: row.body, k: row.kind || 'chat', amt: Number(row.amount) || 0 };
+  L.msgs.push(m); if (L.msgs.length > 60) L.msgs.shift();
+  if (L.autoTr && m.uid !== S.user.id && !looksEnglish(m.t)) autoTranslateLive(m);
+  paintLiveMsgs();
 }
 function paintLiveMsgs() {
   const b = $('#lvm'), L = S.live; if (!b || !L) return;
-  b.innerHTML = L.msgs.slice(-8).map(m => `<div class="lv-m"><button data-a="lvmsg" data-id="${m.uid}">${esc(nameOf(m.uid))}</button> ${esc(m.t)}</div>`).join('');
+  const keep = m => !L.chatTop || m.k === 'superchat' || m.k === 'question' || m.uid === L.host || m.uid === S.user.id || S.following.has(m.uid) || (S.pf[m.uid] && S.pf[m.uid].verified);
+  b.innerHTML = L.msgs.filter(keep).slice(-8).map(m => `<div class="lv-m ${m.k === 'superchat' ? 'sc' : m.k === 'question' ? 'qq' : ''}">${m.k === 'superchat' ? `<span class="scamt">${esc(fmt(m.amt, 'ETB'))}</span>` : m.k === 'question' ? '<span class="qtag">Q</span>' : ''}<button class="lvn" data-a="user" data-id="${m.uid}">${esc(nameOf(m.uid))}${vBadge(m.uid)}</button> ${esc((L.tr && L.tr[m.id]) || m.t)}${(!L.autoTr && !L.tr?.[m.id] && m.uid !== S.user.id && txOk(m.t)) ? ` <button class="lvtr" data-a="lvtr" data-id="${m.id}">See translation</button>` : ''}</div>`).join('');
+  b.scrollTop = b.scrollHeight;
 }
 let lastHeart = 0;
 function floatHeart() {
@@ -2132,7 +2147,7 @@ async function watchLive(streamId, hostId) {
 /* ---------- translation ---------- */
 const TLANGS = [['en', 'English'], ['am', 'አማርኛ (Amharic)'], ['om', 'Afaan Oromoo'], ['ti', 'ትግርኛ (Tigrinya)'], ['so', 'Soomaali'], ['sw', 'Kiswahili'], ['ar', 'العربية (Arabic)'], ['fr', 'Français'], ['es', 'Español'], ['pt', 'Português'], ['de', 'Deutsch'], ['it', 'Italiano'], ['ru', 'Русский'], ['zh', '中文 (Chinese)'], ['ja', '日本語'], ['ko', '한국어'], ['hi', 'हिन्दी'], ['bn', 'বাংলা'], ['ur', 'اردو'], ['tr', 'Türkçe'], ['id', 'Bahasa Indonesia'], ['vi', 'Tiếng Việt'], ['th', 'ไทย'], ['nl', 'Nederlands'], ['pl', 'Polski'], ['uk', 'Українська'], ['fa', 'فارسی'], ['he', 'עברית'], ['ha', 'Hausa'], ['yo', 'Yorùbá'], ['ig', 'Igbo'], ['zu', 'isiZulu'], ['af', 'Afrikaans'], ['rw', 'Kinyarwanda'], ['mg', 'Malagasy']];
 const tlangName = c => (TLANGS.find(x => x[0] === c) || [c, c])[1];
-const txOk = t => typeof t === 'string' && t.trim().length >= 2 && /\p{L}/u.test(t) && !/^kihelp:\/\//.test(t);
+const txOk = t => typeof t === 'string' && t.trim().length >= 2 && /\p{L}/u.test(t) && !/^kihelp:\/\//.test(t) && !((S.tlang || defTlang()) === 'en' && looksEnglish(t));
 const txShow = (k, raw) => (S.txon.has(k) && S.txout[k]) ? S.txout[k] : raw;
 function txLink(k, raw) {
   if (!txOk(raw)) return '';
@@ -2194,9 +2209,12 @@ function sellExtras() {
   if (moq >= 1) o.moq = moq; if (stock >= 0) o.stock = stock; if (prep >= 0 && prep <= 120) o.prep_days = prep;
   const pmin = num('spmin'), pmax = num('spmax'); if (pmin != null && pmax != null && pmax >= pmin) { o.min_price = pmin; o.max_price = pmax; }
   const sp = num('ssamp'); if (sp != null) o.sample_price = sp;
+  const dp = parseInt(v('sdisc'), 10); if (dp > 0 && dp <= 90) { o.discount_pct = dp; if (v('sdiscu')) o.discount_until = new Date(v('sdiscu') + 'T23:59:59').toISOString(); }
+  if (v('skind') === 'rental') { o.listing_kind = 'rental'; const rp = num('srent'), dd = num('sdep'); if (rp != null) o.rent_price_day = rp; if (dd != null) o.rent_deposit = dd; }
+  if (S.pin) { o.lat = S.pin.lat; o.lng = S.pin.lng; o.place_name = S.pin.name || null; }
   return o;
 }
-function unitFor(l, q) { let u = l.price, best = 0; (l.tiers || []).forEach(t => { if (t.min_qty <= q && t.min_qty >= best) { best = t.min_qty; u = t.price; } }); return u; }
+function unitFor(l, q) { let u = l.price, best = 0; (l.tiers || []).forEach(t => { if (t.min_qty <= q && t.min_qty >= best) { best = t.min_qty; u = t.price; } }); return discOn(l) ? Math.round(u * (100 - l.disc)) / 100 : u; }
 function paintBuy() {
   const B = S.buy, l = B && S.products.find(x => x.id == B.id); if (!l) return;
   const u = unitFor(l, B.qty), keep = ['#bad', '#bco', '#bno'].map(s => $(s) ? $(s).value : '');
@@ -2324,9 +2342,9 @@ function providerList() {
   return L.length ? L.map(p => `<button class="ordrow" data-a="dprov" data-id="${p.user_id}"><span class="tx"><b>${esc(p.name)}</b><span class="ls" style="display:block">${(p.methods || []).map(m => DMETH[m] || m).join(' ')} · ${esc((p.areas || []).slice(0, 3).join(', ') || p.country || '')}</span><span class="ls" style="display:block">From ${fmt(p.base_fee, p.fee_currency)} · ${DSCOPE[p.scope] || p.scope}</span></span><span class="pbadge">View</span></button>`).join('') : '<div class="empty" style="padding:40px 24px">No couriers found. Try another area.</div>';
 }
 document.addEventListener('input', e => { if (e.target.id === 'dq') { S.dq = e.target.value; const l = $('#dlist'); if (l) l.innerHTML = providerList(); } });
-async function openDelivery() {
+async function openDelivery0() {
   const tab = S.dtab || 'find', me = S.user.id;
-  $('#over').innerHTML = `<div class="screen"><header><button class="ibtn flip" data-a="back" aria-label="Back">${I.back}</button><b class="ttl">Delivery</b></header><div class="setbody"><div class="seg" style="margin:12px 16px">${[['find', 'Find a courier'], ['jobs', 'Deliveries'], ['me', 'Be a courier']].map(([k, l]) => `<button class="${tab === k ? 'on' : ''}" data-a="dtab" data-id="${k}">${l}</button>`).join('')}</div><div id="dbody"><div class="empty" style="padding:40px">Loading...</div></div></div></div>`;
+  $('#over').innerHTML = `<div class="screen"><header><button class="ibtn flip" data-a="back" aria-label="Back">${I.back}</button><b class="ttl">Delivery</b></header><div class="setbody"><div class="seg" style="margin:12px 16px">${[['find', 'Find a courier'], ['jobs', 'Deliveries'], ['me', 'Be a courier'], ['ver', 'Verify ID']].map(([k, l]) => `<button class="${tab === k ? 'on' : ''}" data-a="dtab" data-id="${k}">${l}</button>`).join('')}</div><div id="dbody"><div class="empty" style="padding:40px">Loading...</div></div></div></div>`;
   if (tab === 'find') {
     const { data, error } = await sb.from('delivery_providers').select(DPCOLS).eq('available', true).neq('user_id', me).limit(80);
     const b = $('#dbody'); if (!b) return; if (error) { b.innerHTML = '<div class="empty" style="padding:40px">Could not load couriers.</div>'; return; }
@@ -2378,6 +2396,7 @@ async function paintDelReq() {
     <div class="fld"><label for="dpu">Pickup address</label><textarea id="dpu" maxlength="300" placeholder="Where the courier collects the package">${esc(keep[0] != null ? keep[0] : '')}</textarea></div>
     <div class="fld"><label for="ddt">Delivery address</label><textarea id="ddt" maxlength="300">${esc(keep[1] != null ? keep[1] : (o.dest_address || ''))}</textarea></div>
     <div class="fld"><label for="dhn">Handling instructions (optional)</label><input id="dhn" maxlength="200" placeholder="Fragile, keep dry..." value="${esc(keep[2] || '')}"></div>
+    <div class="dots" style="margin:4px 0 8px"><button class="chip ${(R.pay || 'cash') === 'cash' ? 'on' : ''}" data-a="dpay" data-id="cash">Pay the courier directly</button><button class="chip ${R.pay === 'wallet' ? 'on' : ''}" data-a="dpay" data-id="wallet">Pay from my wallet</button></div><p class="ls" style="margin-bottom:8px">Wallet payments are held safely and released when the delivery is done. A 25% discount applies automatically when the courier is already going to the same area. If you cancel after the courier accepted, a 30 ETB fee goes to the courier.</p>
     <button class="btn" id="dgo" data-a="dgo">Send request</button>`);
 }
 function openJob(id) {
@@ -2387,6 +2406,7 @@ function openJob(id) {
     ${!asC ? '<div class="ls" id="jph">Loading courier phone...</div>' : ''}
     ${asC && j.status === 'picked_up' ? `<label class="up"><input type="file" id="dproof" accept="image/*" hidden><span>${I.plus}</span>Add a photo as proof of delivery</label>` : ''}
     ${acts.map(([s, l, pri]) => `<button class="btn ${pri ? '' : 'alt'}" data-a="djset" data-s="${s}">${l}</button>`).join('')}
+    ${(j.status === 'accepted' || j.status === 'picked_up') ? `<button class="btn alt" data-a="tripshare" data-id="${j.id}">📍 Share live trip link</button><button class="btn alt red" data-a="sos" data-id="${j.id}">🆘 SOS</button>` : ''}${asC && (j.status === 'accepted' || j.status === 'picked_up') ? `<button class="btn alt" data-a="locshare" data-id="${j.id}">${S.locJob === j.id ? 'Stop sharing my location' : 'Share my live location'}</button>` : ''}${!asC && j.status === 'delivered' ? `<button class="btn" data-a="ratecourier" data-id="${j.id}">★ Rate this courier</button>` : ''}${j.fee_held > 0 ? `<div class="ls">Fee held in wallet: ${fmt(j.fee_held, j.currency)}${j.batched ? ' (shared route, 25% off)' : ''}</div>` : ''}
     <button class="btn alt" data-a="msgu" data-id="${asC ? j.requested_by : j.provider_id}">Message</button>`);
   if (!asC) sb.rpc('get_provider_phone', { p_provider: j.provider_id }).then(r => { const el = $('#jph'); if (el) el.innerHTML = r.data ? 'Courier phone: <a href="tel:' + esc(r.data) + '">' + esc(r.data) + '</a>' : ''; });
 }
@@ -2424,6 +2444,7 @@ async function openOrder(id) {
     <div class="specs"><div><span>Quantity</span><b>${o.qty}</b></div><div><span>Price each</span><b>${fmt(o.unit_price, o.currency)}</b></div><div><span>Total</span><b>${fmt(o.total, o.currency)}</b></div><div><span>${buyer ? 'Seller' : 'Buyer'}</span><b>${esc(nameOf(other))}</b></div>${o.dest_address ? `<div><span>Deliver to</span><b>${esc(o.dest_address)}${o.dest_country ? ', ' + esc(o.dest_country) : ''}</b></div>` : ''}${o.note ? `<div><span>Note</span><b>${esc(o.note)}</b></div>` : ''}<div><span>Ordered</span><b>${esc(new Date(o.created_at).toLocaleString())}</b></div><div><span>Source</span><b>${o.source === 'quote' ? 'Accepted quotation' : 'Listing'}</b></div></div>
     <p class="ls">Payment is arranged between you and the ${buyer ? 'seller' : 'buyer'} for now. Delivery estimates are not guarantees.</p>
     ${acts.map(([s, l, pri]) => `<button class="btn ${pri ? '' : 'alt'}" data-a="ordset" data-s="${s}">${l}</button>`).join('')}
+    ${buyer && o.escrow_status === 'none' && (o.status === 'placed' || o.status === 'confirmed') && o.currency === 'ETB' ? `<button class="btn" data-a="paywallet">🔒 Pay securely from my wallet</button>` : ''}${o.escrow_status === 'held' ? `<div class="note">🔒 <b>Payment is held in escrow.</b> ${buyer ? 'It is released to the seller when you confirm receipt, and refunded if the order is canceled.' : 'You receive it when the buyer confirms receipt.'}</div>` : ''}${o.escrow_status === 'released' ? '<div class="note">✅ Paid and released to the seller.</div>' : ''}${o.escrow_status === 'refunded' ? '<div class="note">↩ Refunded to the buyer\'s wallet.</div>' : ''}
     ${job ? `<div class="note"><b>🚚 Delivery: ${DJ[job.status]}</b>${job.eta_from ? '<br>' + esc(fmtWindow(job.eta_from, job.eta_to, false)) : ''}<br>Fee ${fmt(job.fee, job.currency)}</div>${(job.status === 'requested' || job.status === 'accepted') ? `<button class="btn alt" data-a="djcancel" data-id="${job.id}">Cancel delivery</button>` : ''}` : ''}
     ${!active && (o.status === 'placed' || o.status === 'confirmed' || o.status === 'shipped') ? '<button class="btn alt" data-a="dpick">🚚 Arrange delivery</button>' : ''}
     ${buyer && o.status === 'completed' && !reviewed ? '<button class="btn" data-a="review">★ Leave a review</button>' : ''}${reviewed ? '<div class="note">Thanks, your review is saved.</div>' : ''}
@@ -2434,7 +2455,7 @@ async function openOrder(id) {
 
 /* wish lists and comparing */
 const mapProd = p => ({ id: p.id, title: p.title, price: Number(p.price), cur: p.currency || 'ETB', opt: p.price_type || 'fixed', cat: p.category || 'Other', sid: p.seller_id, who: nameOf(p.seller_id), desc: p.description || '', h: 100 + (p.id % 5) * 20,
-  media: safeUrl(p.image_url) ? { type: 'image', url: p.image_url } : null, at: p.created_at, cond: p.condition, brand: p.brand, model: p.model, origin: p.origin_country, modes: p.sale_modes || ['retail'], pmin: p.min_price, pmax: p.max_price, moq: p.moq || 1, stock: p.stock, tiers: Array.isArray(p.price_tiers) ? p.price_tiers : [], sample: p.sample_price, prep: p.prep_days, attrs: p.item_attributes || {} });
+  media: safeUrl(p.image_url) ? { type: 'image', url: p.image_url } : null, at: p.created_at, disc: p.discount_pct || 0, discUntil: p.discount_until, boosted: p.boosted_until, lat: p.lat, lng: p.lng, place: p.place_name, kind: p.listing_kind || 'sale', rentDay: p.rent_price_day, deposit: p.rent_deposit, cond: p.condition, brand: p.brand, model: p.model, origin: p.origin_country, modes: p.sale_modes || ['retail'], pmin: p.min_price, pmax: p.max_price, moq: p.moq || 1, stock: p.stock, tiers: Array.isArray(p.price_tiers) ? p.price_tiers : [], sample: p.sample_price, prep: p.prep_days, attrs: p.item_attributes || {} });
 async function openLists() {
   $('#over').innerHTML = `<div class="screen"><header><button class="ibtn flip" data-a="back" aria-label="Back">${I.back}</button><b class="ttl">Wish lists</b><span style="flex:1"></span><button class="hbtn" data-a="wlnew">${I.plus}New list</button></header><div class="setbody" id="wlb"><div class="empty" style="padding:40px">Loading...</div></div></div>`;
   const { data, error } = await sb.from('wishlists').select('id,name,is_shared,wishlist_items(count)').eq('owner_id', S.user.id).order('created_at', { ascending: false });
@@ -2985,8 +3006,8 @@ document.addEventListener('touchend', e => {
 
 /* ---------- v0.27: reposts, collaboration, recorder, delete for me, event media ---------- */
 S.myReposts = new Map(); S.mhide = new Set(); S.gmhide = new Set(); S.pv = null;
-const visMsgs = t => t.msgs.filter(m => !m.id || !S.mhide.has(m.id));
-const visG = () => ((S.g && S.g.msgs) || []).filter(m => !m.id || !S.gmhide.has(m.id));
+const visMsgs = t => t.msgs.filter(m => !m.del && (!m.id || !S.mhide.has(m.id)));
+const visG = () => ((S.g && S.g.msgs) || []).filter(m => !m.del && (!m.id || !S.gmhide.has(m.id)));
 async function collabPosts(uid) {
   try {
     const { data } = await sb.from('post_collaborators').select('post_id').eq('user_id', uid).eq('status', 'accepted').limit(30); const ids = (data || []).map(x => x.post_id); if (!ids.length) return [];
@@ -3149,6 +3170,246 @@ async function openSavedSearches() {
   b.innerHTML = (data || []).length ? data.map(x => `<div class="reqrow"><div class="tx" style="flex:1"><b>${esc(x.query)}</b><span class="ls" style="display:block">You get a notification when a new item matches</span></div><button class="btn alt sm2" data-a="ssdel" data-id="${x.id}">Remove</button></div>`).join('') : '<div class="empty" style="padding:50px 24px">No saved searches.<br>Search in Market and tap Notify me.</div>';
 }
 
+/* ---------- v0.29: doc features (live tools, group replies, events, emoji, captions, map) ---------- */
+S.feedMuted = true; S.vcExp = new Set(); S.vcParent = null; S.gReply = null; S.cap = null; S.pin = null;
+const discOn = l => l && l.disc > 0 && (!l.discUntil || new Date(l.discUntil) > new Date());
+const boostOn = l => l && l.boosted && new Date(l.boosted) > new Date();
+const cScore = c => (c.likes || 0) + (c.lbc ? 6 : 0) + (c.crep ? 4 : 0);
+function gridHTML() { const keep = S.products; S.products = keep.slice().sort((a, b) => (boostOn(b) ? 1 : 0) - (boostOn(a) ? 1 : 0)); try { return gridHTML0(); } finally { S.products = keep; } }
+const ENG = new Set('the and is are was were to of you your a i it in that for on with this my so be we have not good love thanks thank please hello hi yes no what when where who how why can will just very great nice well best like the there they them he she his her an as at by from or but if all do does did me our us out up one more some now new get got go going know see time day today really happy beautiful amazing'.split(' '));
+function looksEnglish(t) {
+  const s = String(t || '').replace(/https?:\/\/\S+/g, ' ').replace(/[@#]\w+/g, ' '); if (/[^\u0000-\u024F\s\p{P}\p{S}\p{N}\p{Emoji_Presentation}\u200d\ufe0f]/u.test(s)) return false;
+  const w = s.toLowerCase().match(/[a-z']+/g) || []; if (!w.length) return true; const hit = w.filter(x => ENG.has(x)).length; return hit / w.length >= 0.25 || (w.length <= 3 && hit >= 1);
+}
+async function autoTranslateLive(m) { const L = S.live; if (!L) return; L.tr = L.tr || {}; try { L.tr[m.id] = await translateText(m.t, S.tlang || defTlang()); paintLiveMsgs(); } catch (e) {} }
+function livePill() { const n = (S.lives || []).length; return `<button class="livepill" data-a="livefeed" aria-label="Watch live streams"><span class="lp-dot"></span>LIVE${n ? `<i>${n}</i>` : ''}</button>`; }
+async function openLiveFeed() {
+  try { await loadLive(); } catch (e) {} const L = S.lives || []; closeLiveFeed(); const el = document.createElement('div'); el.id = 'lfeed'; el.className = 'lfeed'; document.body.appendChild(el); setTimeout(syncHist, 0);
+  el.innerHTML = `<div class="lf-top"><button class="ibtn" data-a="lfclose" aria-label="Close">${I.x}</button><b>Live now</b><span></span></div>` + (L.length ? `<div class="lf-list">${L.map(l => `<section class="lf-card" data-a="livewatch" data-id="${l.id}" data-h="${l.host_id}"><div class="lf-bg">${avOf(l.host_id, 150)}</div><div class="lf-info"><span class="lp-live">LIVE</span><b>${esc(nameOf(l.host_id))}${vBadge(l.host_id)}</b><p>${esc(l.title || 'Live now')}</p><span class="btn">Watch live</span></div></section>`).join('')}</div>` : '<div class="empty" style="padding:100px 24px;color:#fff">Nobody is live right now.<br>Tap + then Live streaming to go live.</div>');
+}
+function closeLiveFeed() { const e = $('#lfeed'); if (e) e.remove(); setTimeout(syncHist, 0); }
+/* swipe up and down inside a live to move to the next live */
+let lsw = null;
+document.addEventListener('touchstart', e => { const t = e.touches[0]; lsw = (e.touches.length === 1 && S.live && S.live.role === 'viewer' && e.target.closest && e.target.closest('#live') && !/INPUT|TEXTAREA|BUTTON/.test(e.target.tagName)) ? { x: t.clientX, y: t.clientY } : null; }, { passive: true });
+document.addEventListener('touchend', async e => {
+  const s = lsw; lsw = null; if (!s || !S.live || S.live.role !== 'viewer') return; const t = e.changedTouches[0], dy = t.clientY - s.y, dx = t.clientX - s.x;
+  if (Math.abs(dy) < 110 || Math.abs(dx) > 70) return; const L = S.lives || [], i = L.findIndex(x => x.host_id === S.live.host), n = L[i + (dy < 0 ? 1 : -1)]; if (!n) return toast(dy < 0 ? 'No more lives' : 'This is the first live');
+  await leaveLive(); watchLive(n.id, n.host_id);
+}, { passive: true });
+/* tools inside a live: chat modes, pinned message, polls, questions, Super Chat */
+function liveTools() {
+  const L = S.live, root = $('#live'); if (!L || !root) return;
+  let t = $('#lvtools'); if (!t) { t = document.createElement('div'); t.id = 'lvtools'; t.className = 'lvtools'; root.appendChild(t); }
+  let x = $('#lvx'); if (!x) { x = document.createElement('div'); x.id = 'lvx'; x.className = 'lvx'; root.appendChild(x); }
+  const host = L.role === 'host';
+  t.innerHTML = host ? '<button class="chip" data-a="lvhost">🛠 Live tools</button>' : `<button class="chip ${L.chatTop ? 'on' : ''}" data-a="lvtop">${L.chatTop ? 'Top chat' : 'Live chat'}</button><button class="chip" data-a="lvask">❓ Ask</button><button class="chip" data-a="lvsuper">💸 Super Chat</button><button class="chip ${L.autoTr ? 'on' : ''}" data-a="lvauto">Auto-translate</button>`;
+  if (!L.tickT) { L.tickT = true; liveTick(); (L.timers = L.timers || []).push(setInterval(liveTick, 5000)); }
+}
+async function liveTick() {
+  const L = S.live; if (!L) return;
+  try {
+    const { data: s } = await sb.from('live_streams').select('chat_mode,slow_seconds,pinned_message').eq('id', L.id).maybeSingle(); if (s) { L.mode = s.chat_mode; L.slow = s.slow_seconds; L.pinTxt = s.pinned_message; }
+    const { data: p } = await sb.from('live_polls').select('id,question,options,status').eq('stream_id', L.id).order('created_at', { ascending: false }).limit(1); const poll = (p || [])[0];
+    if (poll && poll.status === 'open') { const { data: v } = await sb.from('live_poll_votes').select('user_id,option_idx').eq('poll_id', poll.id); poll.votes = v || []; L.poll = poll; } else L.poll = null;
+  } catch (e) {}
+  paintLiveX();
+}
+function paintLiveX() {
+  const L = S.live, x = $('#lvx'); if (!L || !x) return; const host = L.role === 'host', P = L.poll;
+  const pin = L.pinTxt ? `<div class="lvpinmsg">📌 ${esc(L.pinTxt)}</div>` : '';
+  let poll = ''; if (P) { const tot = P.votes.length || 0, mine = (P.votes.find(v => v.user_id === S.user.id) || {}).option_idx; poll = `<div class="lvpoll"><b>${esc(P.question)}</b>${P.options.map((o, i) => { const n = P.votes.filter(v => v.option_idx === i).length, pc = tot ? Math.round(n * 100 / tot) : 0; return `<button class="lvopt ${mine === i ? 'on' : ''}" ${host ? '' : `data-a="lvvote" data-id="${i}"`}><i style="width:${pc}%"></i><span>${esc(o)}</span><em>${pc}%</em></button>`; }).join('')}<small>${tot} vote${tot === 1 ? '' : 's'}</small>${host ? '<button class="chip" data-a="lvpollend">End poll</button>' : ''}</div>`; }
+  x.innerHTML = pin + poll;
+}
+const _pl4 = paintLive; paintLive = function () { const r = _pl4.apply(this, arguments); try { liveTools(); } catch (e) {} return r; };
+/* group chat replies and reactions */
+const GRX = ['❤️', '😂', '😮', '😢', '🙏', '👍'];
+const gMsg = id => S.g && S.g.msgs.find(x => String(x.id) === String(id));
+function gQuote(m) { const r = gMsg(m.rp); return `<div class="quote">${r ? esc((r.t || '').slice(0, 90)) : 'Original message'}</div>`; }
+function gChips(m) { const L = S.g && S.g.rx && S.g.rx[m.id]; if (!L || !L.length) return ''; const c = {}; L.forEach(r => { c[r.emoji] = (c[r.emoji] || 0) + 1; }); return `<span class="mrx">${Object.entries(c).map(([e, n]) => e + (n > 1 ? ' ' + n : '')).join(' ')}</span>`; }
+function paintGReply() {
+  let c = $('#grchip'); const gi = $('#gi'); if (!gi || !gi.parentElement) return;
+  if (!S.gReply) { if (c) c.remove(); return; }
+  if (!c) { c = document.createElement('div'); c.id = 'grchip'; c.className = 'replychip'; gi.parentElement.insertAdjacentElement('beforebegin', c); }
+  c.innerHTML = `Replying to <b>${esc(nameOf(S.gReply.uid))}</b>: ${esc((S.gReply.t || '').slice(0, 50))}<button data-a="gmreplyx" aria-label="Cancel reply">${I.x}</button>`;
+}
+async function loadGroupMsgs() {
+  const r = await loadGroupMsgs0.apply(this, arguments); const G = S.g; if (!G || !G.msgs) return r;
+  try { const ids = G.msgs.filter(m => m.id).map(m => m.id); if (ids.length) { const { data } = await sb.from('group_message_reactions').select('message_id,user_id,emoji').in('message_id', ids); const sig = JSON.stringify(data || []); if (sig !== G.rxSig) { G.rxSig = sig; G.rx = {}; (data || []).forEach(x => { (G.rx[x.message_id] = G.rx[x.message_id] || []).push(x); }); if ($('#gmsgs')) paintGroupMsgs(); } } } catch (e) {}
+  return r;
+}
+/* captions on the video */
+function capParse(vtt) {
+  const tm = s => { const p = s.replace(',', '.').split(':').map(Number); return p.length === 3 ? p[0] * 3600 + p[1] * 60 + p[2] : p[0] * 60 + p[1]; };
+  return String(vtt || '').replace(/\r/g, '').split(/\n\n+/).map(b => { const l = b.split('\n').filter(Boolean), i = l.findIndex(x => x.indexOf('-->') >= 0); if (i < 0) return null; const [a, z] = l[i].split('-->').map(x => x.trim().split(' ')[0]); return { a: tm(a), z: tm(z), t: l.slice(i + 1).join(' ') }; }).filter(Boolean);
+}
+document.addEventListener('timeupdate', e => {
+  const v = e.target, C = S.cap; if (!C || !v || !v.dataset || v.dataset.vid !== String(C.vid) || !C.el) return; const t = v.currentTime, c = C.cues.find(x => t >= x.a && t <= x.z); C.el.textContent = c ? c.t : ''; C.el.style.display = c ? 'block' : 'none';
+}, true);
+/* emoji library */
+(function () {
+  const R = (a, b, skip) => { const o = []; for (let i = a; i <= b; i++) { if (skip && skip.indexOf(i) >= 0) continue; o.push(String.fromCodePoint(i)); } return o; };
+  EMO['😀'] = R(0x1F600, 0x1F64F).concat(R(0x1F910, 0x1F92F)); EMO['👋'] = R(0x1F446, 0x1F450).concat(['🙌', '👏', '🤝', '🙏', '💪', '✌️', '🤞', '🤟', '🤘', '👌', '🤌', '🤏']).concat(R(0x1F466, 0x1F469));
+  EMO['🐶'] = R(0x1F400, 0x1F43E).concat(R(0x1F980, 0x1F9A2)); EMO['🍔'] = R(0x1F345, 0x1F37F).concat(['☕', '🍞', '🥐', '🥑', '🥗', '🥘']); EMO['⚽'] = R(0x1F3A0, 0x1F3CA).concat(['⚽', '🏀', '🏈', '⚾', '🎾', '🏐', '🥊', '🎮']);
+  EMO['🚗'] = R(0x1F680, 0x1F6A4).concat(R(0x1F30D, 0x1F320)); EMO['💡'] = R(0x1F4A1, 0x1F4FF).concat(['⌚', '📱', '💻', '🎁', '🎉', '🎂']); EMO['❤️'] = ['❤️', '🧡', '💛', '💚', '💙', '💜', '🖤', '🤍', '🤎', '💔', '❣️', '💕', '💞', '💓', '💗', '💖', '💘', '💝', '💯', '✨', '🔥', '⭐', '🌟', '✅', '❌', '⚡', '💥', '💫', '🎯', '🏆'];
+})();
+/* map for item location (OpenStreetMap, opens in Google Maps too) */
+function loadLeaflet() {
+  return new Promise((res, rej) => {
+    if (window.L && window.L.map) return res(window.L);
+    if (!document.getElementById('lfcss')) { const l = document.createElement('link'); l.id = 'lfcss'; l.rel = 'stylesheet'; l.href = 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css'; document.head.appendChild(l); }
+    const s = document.createElement('script'); s.src = 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js'; s.onload = () => res(window.L); s.onerror = () => rej(new Error('map')); document.head.appendChild(s);
+  });
+}
+const gmapsLink = (lat, lng) => 'https://www.google.com/maps/search/?api=1&query=' + lat + ',' + lng;
+const gdirLink = (lat, lng) => 'https://www.google.com/maps/dir/?api=1&destination=' + lat + ',' + lng;
+async function openMapPicker() {
+  let L; try { L = await loadLeaflet(); } catch (e) { return toast('The map could not load. Check your internet.'); }
+  const old = $('#mapov'); if (old) old.remove(); const el = document.createElement('div'); el.id = 'mapov'; el.className = 'mapov'; document.body.appendChild(el);
+  el.innerHTML = `<div class="rc-top"><button class="ibtn" data-a="mapx" aria-label="Cancel">${I.x}</button><b>Pin the item location</b><span></span></div><div id="mapbox" class="mapbox"></div><div class="rc-bar"><button class="btn alt" data-a="mapme">📍 Use my location</button><button class="btn" data-a="mapdone">Done</button></div>`;
+  const start = S.pin ? [S.pin.lat, S.pin.lng] : [9.03, 38.74], map = S.map = L.map('mapbox').setView(start, S.pin ? 15 : 12);
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(map);
+  let mk = S.pin ? L.marker(start).addTo(map) : null; const put = (lat, lng) => { S.pinTmp = { lat, lng }; if (mk) mk.setLatLng([lat, lng]); else mk = L.marker([lat, lng]).addTo(map); };
+  map.on('click', e => put(e.latlng.lat, e.latlng.lng)); S.mapPut = (lat, lng) => { put(lat, lng); map.setView([lat, lng], 16); }; S.pinTmp = S.pin ? Object.assign({}, S.pin) : null;
+}
+async function openMapView(lat, lng, name) {
+  let L; try { L = await loadLeaflet(); } catch (e) { return window.open(gmapsLink(lat, lng), '_blank'); }
+  const old = $('#mapov'); if (old) old.remove(); const el = document.createElement('div'); el.id = 'mapov'; el.className = 'mapov'; document.body.appendChild(el);
+  el.innerHTML = `<div class="rc-top"><button class="ibtn" data-a="mapx" aria-label="Close">${I.x}</button><b>${esc(name || 'Item location')}</b><span></span></div><div id="mapbox" class="mapbox"></div><div class="rc-bar"><a class="btn alt" href="${gmapsLink(lat, lng)}" target="_blank" rel="noopener">Open in Google Maps</a><a class="btn" href="${gdirLink(lat, lng)}" target="_blank" rel="noopener">Directions</a></div>`;
+  const map = L.map('mapbox').setView([lat, lng], 15); L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(map); L.marker([lat, lng]).addTo(map);
+}
+async function openListingById(id) { try { const { data } = await sb.from('products').select('*').eq('id', id).maybeSingle(); if (!data) return toast('This item is no longer for sale'); await loadProfiles([data.seller_id]); if (!S.products.find(x => x.id === id)) S.products.push(mapProd(data)); ACT.listing(id); } catch (e) {} }
+/* events: reactions, comments and sharing */
+const EVRX = ['👍', '❤️', '🔥', '🎉', '😮'];
+async function paintEventSocial(id) {
+  const panel = document.querySelector('#sheet .panel'); if (!panel) return; const old = $('#evsocial'); if (old) old.remove();
+  const [rx, cm] = await Promise.all([sb.from('event_reactions').select('user_id,emoji').eq('event_id', id), sb.from('event_comments').select('id,user_id,body,created_at').eq('event_id', id).order('created_at', { ascending: true }).limit(60)]);
+  const R = rx.data || [], C = cm.data || []; await loadProfiles(C.map(x => x.user_id)); if (!document.querySelector('#sheet .panel')) return;
+  const mine = (R.find(r => r.user_id === S.user.id) || {}).emoji, cnt = {}; R.forEach(r => { cnt[r.emoji] = (cnt[r.emoji] || 0) + 1; });
+  const box = document.createElement('div'); box.id = 'evsocial'; const ev = S.ev || {};
+  box.innerHTML = `<div class="dots" style="margin:12px 0 4px">${EVRX.map(e => `<button class="rxchip ${mine === e ? 'on' : ''}" data-a="evrx" data-id="${id}" data-e="${e}">${e}${cnt[e] ? `<span>${cnt[e]}</span>` : ''}</button>`).join('')}<button class="chip" data-a="copylink" data-k="event" data-id="${id}">🔗 Share</button></div>
+    <h3 class="sub" style="padding:10px 0 4px">Comments (${C.length})</h3>${C.map(c => `<div class="cmt"><button class="cav" data-a="user" data-id="${c.user_id}">${avOf(c.user_id, 30)}</button><div class="cbody"><div class="chead"><b>${esc(nameOf(c.user_id))}${vBadge(c.user_id)}</b><span class="ls">${ago(c.created_at)}</span></div><div class="ctext">${fmtText(c.body)}</div></div>${(c.user_id === S.user.id || ev.creator_id === S.user.id) ? `<button class="crx" data-a="evcdel" data-id="${c.id}" aria-label="Delete">✕</button>` : ''}</div>`).join('') || '<div class="ls">No comments yet.</div>'}
+    <div class="cp-bar" style="padding-inline:0"><input id="evci" maxlength="1000" placeholder="Add a comment..." style="flex:1;border-radius:22px;background:var(--soft);border:0;padding:11px 14px"><button class="send" data-a="evcsend" data-id="${id}" aria-label="Send">${I.send}</button></div>`;
+  panel.appendChild(box);
+}
+const _oe = openEvent; openEvent = async function (id) { await _oe.apply(this, arguments); try { await paintEventSocial(id); } catch (e) {} };
+
+/* ---------- v0.30: wallet, escrow, rentals, group buying, couriers, trip sharing, SOS, Pro ---------- */
+S.locJob = null;
+const etb = n => Number(n || 0).toLocaleString('en-US', { maximumFractionDigits: 2 }) + ' ETB';
+const KIND = { topup: 'Top-up', topup_test: 'Test money', escrow_hold: 'Paid into escrow', sale: 'Sale', refund: 'Refund', delivery_hold: 'Delivery fee held', delivery_earning: 'Delivery earnings', cancellation_fee: 'Cancellation fee', boost: 'Listing promotion', pro: 'KiHelp Pro', rental_hold: 'Rental held', rental_income: 'Rental income', deposit_refund: 'Deposit refund', groupbuy_hold: 'Group buy', groupbuy_payout: 'Group buy payout', super_chat: 'Super Chat', super_chat_income: 'Super Chat income' };
+async function chapaConnected() { try { const r = await fetch(SUPA_URL + '/functions/v1/chapa?test=1'); const j = await r.json(); return !!j.connected; } catch (e) { return false; } }
+async function openMoney() {
+  setPage('Money wallet', '<div class="empty" style="padding:40px">Loading...</div>');
+  const [bal, led, con] = await Promise.all([sb.rpc('my_money'), sb.from('money_ledger').select('kind,amount,note,created_at').order('created_at', { ascending: false }).limit(40), chapaConnected()]);
+  const b = $('#spbody'); if (!b) return; S.chapa = con; const L = led.data || [];
+  b.innerHTML = `<div class="dcard" style="margin:14px 16px"><small>Available balance</small><b style="font-size:32px">${etb(bal.data)}</b></div>
+    <div class="note" style="margin:0 16px 10px">${con ? '🔒 Top up with Chapa (Telebirr, CBE Birr and cards).' : '🧪 <b>Test mode.</b> Online payment is not connected yet, so you can add test money that has no cash value. Everything else (escrow, fees, refunds) works the same.'}</div>
+    <div class="dots" style="padding:0 16px">${[100, 500, 1000, 2000].map(a => `<button class="chip" data-a="topup" data-id="${a}">+ ${a} ETB</button>`).join('')}</div>
+    <h3 class="sub">How your money is protected</h3><p class="ls" style="padding:0 16px">Orders and rentals paid from your wallet are held in escrow. The seller is paid only after you confirm receipt. Deposits come back when the item is returned. SafePay fee: 2.5% on orders of 3,000 ETB or more.</p>
+    <h3 class="sub">History</h3>${L.length ? L.map(x => `<div class="item"><p>${esc(KIND[x.kind] || x.kind)}${x.note ? ' · ' + esc(x.note) : ''}<small>${esc(fmtDate(x.created_at))}</small></p><b style="color:${x.amount < 0 ? '#e5484d' : '#12a150'}">${x.amount < 0 ? '' : '+'}${etb(x.amount)}</b></div>`).join('') : '<div class="empty" style="padding:20px">No transactions yet.</div>'}`;
+}
+async function checkPendingTopup() {
+  try { const ref = localStorage.getItem('kihelp.tx'); if (!ref) return; const { data: { session } } = await sb.auth.getSession(); const r = await fetch(SUPA_URL + '/functions/v1/chapa', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + (session ? session.access_token : ''), apikey: SUPA_KEY }, body: JSON.stringify({ action: 'verify', tx_ref: ref }) }); const j = await r.json(); if (j.ok) { localStorage.removeItem('kihelp.tx'); toast('Wallet topped up: ' + etb(j.amount)); } else if (!j.pending) localStorage.removeItem('kihelp.tx'); } catch (e) {}
+}
+async function openPro() {
+  setPage('KiHelp Pro', '<div class="empty" style="padding:40px">Loading...</div>');
+  const [{ data: st }, { data: prof }] = await Promise.all([sb.rpc('store_stats', { p_days: 30 }), sb.from('profiles').select('pro_until').eq('id', S.user.id).maybeSingle()]);
+  const b = $('#spbody'); if (!b) return; const s = st || {}, pro = prof && prof.pro_until && new Date(prof.pro_until) > new Date();
+  const lock = v => pro ? v : '<span class="pbadge">Pro</span>';
+  b.innerHTML = `<div class="dcard" style="margin:14px 16px"><b>${pro ? '⭐ You are Pro until ' + esc(fmtDate(prof.pro_until)) : 'Grow your shop with Pro'}</b><small>Unlimited quotes, store analytics and a Pro badge on your shop. Free plan: 5 quotes a week.</small></div>
+    <div class="dots" style="padding:0 16px">${[[1, '299 ETB / month'], [3, '807 ETB / 3 months (10% off)'], [12, '2,870 ETB / year (20% off)']].map(([m, l]) => `<button class="chip" data-a="buypro" data-id="${m}">${l}</button>`).join('')}</div>
+    <p class="ls" style="padding:8px 16px">Paid from your wallet. Add money in Money wallet first.</p>
+    <h3 class="sub">Your store, last 30 days</h3><div class="dgrid"><div class="dcard"><b>${s.views || 0}</b><small>Item views</small></div><div class="dcard"><b>${s.orders || 0}</b><small>Orders</small></div><div class="dcard"><b>${etb(s.revenue)}</b><small>Delivered sales</small></div>
+      <div class="dcard"><b>${pro ? (s.offers_sent ? Math.round(100 * s.offers_won / s.offers_sent) + '%' : '—') : lock('')}</b><small>Quote win rate</small></div><div class="dcard"><b>${pro ? s.repeat_customers || 0 : lock('')}</b><small>Repeat customers</small></div><div class="dcard"><b>${pro ? s.offers_sent || 0 : lock('')}</b><small>Quotes sent</small></div></div>
+    ${pro && (s.top_products || []).length ? '<h3 class="sub">Most viewed items</h3>' + s.top_products.map(t => `<div class="item"><p>${esc(t.title)}<small>${t.views} views</small></p></div>`).join('') : ''}`;
+}
+/* rentals */
+async function openRentals() {
+  const tab = S.rtab2 || 'renter';
+  setPage('Rentals', `<div class="seg" style="margin:12px 16px"><button class="${tab === 'renter' ? 'on' : ''}" data-a="rtab2" data-id="renter">I rent</button><button class="${tab === 'owner' ? 'on' : ''}" data-a="rtab2" data-id="owner">My rentals</button></div><div id="rlist2"><div class="empty" style="padding:30px">Loading...</div></div>`);
+  const { data } = await sb.from('rentals').select('*').eq(tab === 'renter' ? 'renter_id' : 'owner_id', S.user.id).order('created_at', { ascending: false }).limit(50); const L = data || []; S.rentals = L; const b = $('#rlist2'); if (!b) return;
+  await loadProfiles(L.map(r => tab === 'renter' ? r.owner_id : r.renter_id));
+  b.innerHTML = L.length ? L.map(r => `<button class="ordrow" data-a="rentopen" data-id="${r.id}"><span class="tx"><b>${esc(r.title)}</b><span class="ls" style="display:block">${esc(fmtDate(r.start_date))} to ${esc(fmtDate(r.end_date))} · ${esc(nameOf(tab === 'renter' ? r.owner_id : r.renter_id))}</span><span class="ls" style="display:block">${etb(r.price_total)} + deposit ${etb(r.deposit)}</span></span><span class="pbadge">${esc(r.status)}</span></button>`).join('') : '<div class="empty" style="padding:40px 24px">No rentals yet.<br>Open a rental listing and tap Request to rent.</div>';
+}
+const SHOTS = [['front', 'Front'], ['back', 'Back'], ['interior', 'Interior'], ['condition', 'Condition close-up']];
+async function openRentalSheet(id) {
+  const { data: r } = await sb.from('rentals').select('*').eq('id', id).maybeSingle(); if (!r) return; S.curRental = r; const me = S.user.id, owner = r.owner_id === me;
+  const { data: ph } = await sb.from('rental_photos').select('user_id,phase,shot,url,taken_at').eq('rental_id', id); const photos = ph || [];
+  const phase = r.status === 'paid' ? 'checkout' : r.status === 'active' ? 'checkin' : null;
+  const mineDone = phase ? SHOTS.filter(([k]) => photos.some(p => p.user_id === me && p.phase === phase && p.shot === k)).length : 0;
+  const acts = []; if (owner && r.status === 'requested') acts.push('<button class="btn" data-a="rentresp" data-v="1">Accept</button><button class="btn alt" data-a="rentresp" data-v="0">Decline</button>');
+  if (!owner && r.status === 'accepted') acts.push(`<button class="btn" data-a="rentpay">🔒 Pay ${etb(r.price_total + r.deposit)} into escrow</button>`);
+  if (phase) acts.push(`<h3 class="sub" style="padding:8px 0 4px">${phase === 'checkout' ? 'Hand-over photos' : 'Return photos'} (${mineDone}/4 from you)</h3><p class="ls">Both of you take 4 timestamped photos. The rental ${phase === 'checkout' ? 'starts' : 'can be closed'} when all 8 are in.</p><div class="dots">${SHOTS.map(([k, l]) => `<label class="chip ${photos.some(p => p.user_id === me && p.phase === phase && p.shot === k) ? 'on' : ''}"><input type="file" accept="image/*" capture="environment" hidden data-rp="${id}|${phase}|${k}">📸 ${l}</label>`).join('')}</div>`);
+  if (owner && r.status === 'returned') acts.push(`<h3 class="sub" style="padding:8px 0 4px">Close the rental</h3><div class="fld"><input id="rclaim" type="number" inputmode="decimal" min="0" max="${r.deposit}" placeholder="Damage claim from the deposit (0 if none)"><input id="rcnote" maxlength="300" placeholder="Note for the renter" style="margin-top:6px"></div><button class="btn" data-a="rentfin">Close and release payment</button>`);
+  if (['requested', 'accepted', 'paid'].indexOf(r.status) >= 0) acts.push('<button class="btn alt red" data-a="rentcancel">Cancel rental</button>');
+  sheet(`<h2>${esc(r.title)}</h2><span class="pbadge">${esc(r.status)}</span><div class="specs"><div><span>Dates</span><b>${esc(fmtDate(r.start_date))} to ${esc(fmtDate(r.end_date))}</b></div><div><span>Rent</span><b>${etb(r.price_total)}</b></div><div><span>Deposit</span><b>${etb(r.deposit)}${r.deposit_claim > 0 ? ' (claim ' + etb(r.deposit_claim) + ')' : ''}</b></div></div>
+    ${photos.length ? `<div class="mgrid">${photos.map(p => `<a href="${esc(p.url)}" target="_blank" rel="noopener" class="rpph"><img src="${esc(p.url)}" alt=""><small>${p.user_id === me ? 'You' : 'Other'} · ${esc(p.phase)} · ${esc(new Date(p.taken_at).toLocaleString([], { month: 'short', day: '2-digit', hour: 'numeric', minute: '2-digit' }))}</small></a>`).join('')}</div>` : ''}${acts.join('')}<button class="btn alt" data-a="msgu" data-id="${owner ? r.renter_id : r.owner_id}">Message</button>`);
+}
+document.addEventListener('change', async e => {
+  const t = e.target; if (!t || !t.dataset || !t.dataset.rp || !t.files || !t.files[0]) return;
+  const [rid, phase, shot] = t.dataset.rp.split('|'), f = t.files[0]; t.value = ''; toast('Uploading photo...');
+  try { const up = await uploadMedia(f); const { error } = await sb.rpc('rental_photo', { p_rental: rid, p_phase: phase, p_shot: shot, p_url: up.url }); if (error) throw error; toast('Photo saved with the time'); } catch (x) { toast((x && x.message || 'Could not save the photo').replace(/^.*?:\s*/, '')); }
+  openRentalSheet(rid);
+});
+/* group buying */
+async function openGroupBuys() {
+  setPage('Group buying', '<div class="empty" style="padding:40px">Loading...</div>');
+  const { data } = await sb.from('group_buys').select('*').in('status', ['open', 'funded']).order('deadline', { ascending: true }).limit(40); const L = data || [], ids = L.map(x => x.id);
+  const { data: mem } = ids.length ? await sb.from('group_buy_members').select('buy_id,user_id,qty').in('buy_id', ids) : { data: [] }; S.gbs = L; S.gbm = mem || [];
+  await loadProfiles(L.map(x => x.creator_id)); const b = $('#spbody'); if (!b) return;
+  b.innerHTML = `<div style="padding:12px 16px"><button class="btn" data-a="gbnew">➕ Start a group buy</button></div>` + (L.length ? L.map(g => { const q = S.gbm.filter(m => m.buy_id === g.id).reduce((a, m) => a + m.qty, 0), pc = Math.min(100, Math.round(100 * q / g.target_qty)); return `<button class="ordrow" data-a="gbopen" data-id="${g.id}"><span class="tx"><b>${esc(g.title)}</b><span class="ls" style="display:block">${etb(g.unit_price)} each · by ${esc(nameOf(g.creator_id))} · ends ${esc(fmtDate(g.deadline))}</span><span class="gbbar"><i style="width:${pc}%"></i></span><span class="ls" style="display:block">${q} of ${g.target_qty} joined</span></span><span class="pbadge">${g.status === 'funded' ? 'Target reached' : 'Open'}</span></button>`; }).join('') : '<div class="empty" style="padding:40px 24px">No group buys right now.<br>Start one to buy in bulk at a better price.</div>');
+}
+function openGroupBuy(id) {
+  const g = (S.gbs || []).find(x => x.id === id); if (!g) return; const mem = (S.gbm || []).filter(m => m.buy_id === id), q = mem.reduce((a, m) => a + m.qty, 0), mine = mem.find(m => m.user_id === S.user.id), own = g.creator_id === S.user.id; S.curGb = g;
+  sheet(`<h2>${esc(g.title)}</h2>${g.description ? `<p style="white-space:pre-wrap">${esc(g.description)}</p>` : ''}<div class="specs"><div><span>Price each</span><b>${etb(g.unit_price)}</b></div><div><span>Target</span><b>${g.target_qty} items</b></div><div><span>Joined</span><b>${q} items</b></div><div><span>Ends</span><b>${esc(fmtDate(g.deadline))}</b></div></div>
+    ${own ? (g.status === 'funded' ? '<button class="btn" data-a="gbdone">Target reached: collect the money</button>' : '<div class="note">Waiting for the target. People pay into escrow when they join.</div>') + '<button class="btn alt red" data-a="gbcancel">Cancel and refund everyone</button>' : `<div class="fld"><label for="gbq">How many do you want?</label><input id="gbq" type="number" inputmode="numeric" min="1" value="${mine ? mine.qty : 1}"></div><button class="btn" data-a="gbjoin">${mine ? 'Update my quantity' : 'Join and pay into escrow'}</button>${mine ? '<button class="btn alt red" data-a="gbleave">Leave and get my money back</button>' : ''}`}<p class="ls">If the target is not reached by the end date, everyone is refunded automatically.</p>`);
+}
+/* courier documents and admin */
+async function openVerify() {
+  const { data: v } = await sb.from('courier_verifications').select('*').eq('user_id', S.user.id).maybeSingle();
+  $('#over').innerHTML = `<div class="screen"><header><button class="ibtn flip" data-a="back" aria-label="Back">${I.back}</button><b class="ttl">Delivery</b></header><div class="setbody"><div class="seg" style="margin:12px 16px">${[['find', 'Find a courier'], ['jobs', 'Deliveries'], ['me', 'Be a courier'], ['ver', 'Verify ID']].map(([k, l]) => `<button class="${k === 'ver' ? 'on' : ''}" data-a="dtab" data-id="${k}">${l}</button>`).join('')}</div>
+    <div style="padding:0 16px 24px"><div class="note">${v ? (v.status === 'approved' ? '✅ <b>Approved.</b> You can go online and receive jobs.' : v.status === 'pending' ? '⏳ <b>Waiting for review.</b> An admin checks your documents before you can go online.' : '❌ <b>Not approved.</b> ' + esc(v.note || '') + ' Send your documents again.') : 'Couriers must be approved before they can go online. Send a clear photo of your ID and, if you drive, your license.'}</div>
+      <div class="fld"><label for="vid">ID type</label><select id="vid"><option value="fayda">Fayda national ID</option><option value="kebele_id">Kebele ID</option><option value="passport">Passport</option><option value="driver_license">Driver license</option></select></div>
+      <div class="fld"><label class="up"><input type="file" id="vidf" accept="image/*" hidden><span>${I.plus}</span>Photo of your ID</label></div>
+      <div class="fld"><label class="up"><input type="file" id="vlicf" accept="image/*" hidden><span>${I.plus}</span>Photo of your driver license (optional)</label></div>
+      <div class="fld"><label>Vehicle</label><div class="lkrow"><input id="vveh" maxlength="40" placeholder="Motorbike, car, van..." value="${esc(v ? v.vehicle_type || '' : '')}"><input id="vplt" maxlength="20" placeholder="Plate number" value="${esc(v ? v.vehicle_plate || '' : '')}"></div></div>
+      <button class="btn" id="vsend" data-a="versend">Send for review</button></div></div></div>`;
+}
+async function openAdmin() {
+  setPage('Admin tools', '<div class="empty" style="padding:40px">Loading...</div>');
+  const ok = await sb.rpc('am_i_admin'); if (ok.data !== true) { const b0 = $('#spbody'); if (b0) b0.innerHTML = '<div class="empty" style="padding:40px">Admins only.</div>'; return; }
+  const [pc, so, ps] = await Promise.all([sb.rpc('pending_couriers'), sb.from('sos_alerts').select('id,user_id,lat,lng,note,created_at').order('created_at', { ascending: false }).limit(20), sb.rpc('platform_summary')]);
+  const C = pc.data || [], A = so.data || [], R = ps.data || []; await loadProfiles(C.map(x => x.user_id).concat(A.map(x => x.user_id))); const b = $('#spbody'); if (!b) return; S.adminC = C;
+  b.innerHTML = `<h3 class="sub">Courier approvals (${C.length})</h3>${C.length ? C.map(c => `<div class="item" style="flex-direction:column;align-items:stretch"><p><b>${esc(nameOf(c.user_id))}</b><small>${esc(c.id_type)} · ${esc(c.vehicle_type || '')} ${esc(c.vehicle_plate || '')} · ${esc(fmtDate(c.created_at))}</small></p><div class="dots"><a class="chip" href="${esc(c.id_photo_url)}" target="_blank" rel="noopener">View ID</a>${c.license_photo_url ? `<a class="chip" href="${esc(c.license_photo_url)}" target="_blank" rel="noopener">View license</a>` : ''}</div><div class="row2"><button class="btn sm2" data-a="crok" data-id="${c.user_id}">Approve</button><button class="btn alt sm2" data-a="crno" data-id="${c.user_id}">Reject</button></div></div>`).join('') : '<div class="ls" style="padding:0 16px">Nobody is waiting.</div>'}
+    <h3 class="sub">SOS alerts</h3>${A.length ? A.map(a => `<div class="item"><p><b>${esc(nameOf(a.user_id))}</b><small>${esc(new Date(a.created_at).toLocaleString())}${a.note ? ' · ' + esc(a.note) : ''}</small></p>${a.lat != null ? `<a class="chip" href="${gmapsLink(a.lat, a.lng)}" target="_blank" rel="noopener">Open map</a>` : ''}</div>`).join('') : '<div class="ls" style="padding:0 16px">No alerts.</div>'}
+    <h3 class="sub">Platform revenue</h3>${R.length ? R.map(r => `<div class="item"><p>${esc(r.kind.replace(/_/g, ' '))}<small>${r.entries} entries</small></p><b>${etb(r.total)}</b></div>`).join('') : '<div class="ls" style="padding:0 16px">No revenue yet.</div>'}`;
+}
+async function openEmergency() {
+  setPage('Emergency contacts', '<div class="empty" style="padding:40px">Loading...</div>');
+  const { data } = await sb.from('emergency_contacts').select('id,name,phone').order('created_at'); const L = data || []; S.emc = L; const b = $('#spbody'); if (!b) return;
+  b.innerHTML = `<p class="ls" style="padding:12px 16px">When you press SOS during a delivery, you can send your live location to these people by SMS. Up to 5 contacts.</p>${L.map(c => `<div class="reqrow"><div class="tx" style="flex:1"><b>${esc(c.name)}</b><span class="ls" style="display:block">${esc(c.phone)}</span></div><button class="btn alt sm2" data-a="emdel" data-id="${c.id}">Remove</button></div>`).join('')}<div style="padding:12px 16px"><div class="lkrow"><input id="emn" maxlength="40" placeholder="Name"><input id="emp" type="tel" maxlength="25" placeholder="+2519..."></div><button class="btn" style="margin-top:8px" data-a="emadd">Add contact</button></div>`;
+}
+async function openTripPublic(token) {
+  let L = null; try { L = await loadLeaflet(); } catch (e) {}
+  const old = $('#tripv'); if (old) old.remove(); const el = document.createElement('div'); el.id = 'tripv'; el.className = 'mapov'; el.style.zIndex = 300; document.body.appendChild(el);
+  el.innerHTML = `<div class="rc-top"><b>Live trip</b><button class="ibtn" data-a="tripclose" aria-label="Close">${I.x}</button></div><div id="tripinfo" class="note" style="margin:8px 12px;color:#111">Loading...</div><div id="mapbox" class="mapbox"></div>`;
+  let map = null, mk = null;
+  const tick = async () => {
+    if (!$('#tripv')) return; const { data } = await sb.rpc('trip_by_token', { p_token: token }); const d = data || {}, info = $('#tripinfo'); if (!info) return;
+    if (d.error) { info.textContent = d.error; return; }
+    info.innerHTML = `<b>${esc(d.courier || 'Courier')}</b> is ${esc(String(d.status || '').replace('_', ' '))}${d.dest ? ' · going to ' + esc(d.dest) : ''}${d.eta_to ? '<br>' + esc(fmtWindow(d.eta_from, d.eta_to, false)) : ''}${d.updated_at ? '<br><small>Location updated ' + esc(ago(d.updated_at)) + ' ago</small>' : '<br><small>Waiting for the courier to share a location</small>'}`;
+    if (L && d.lat != null) { if (!map) { map = L.map('mapbox').setView([d.lat, d.lng], 15); L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(map); mk = L.marker([d.lat, d.lng]).addTo(map); } else { mk.setLatLng([d.lat, d.lng]); map.setView([d.lat, d.lng]); } }
+  };
+  tick(); const iv = setInterval(() => { if (!$('#tripv')) clearInterval(iv); else tick(); }, 10000);
+}
+async function openDelivery() { if ((S.dtab || 'find') === 'ver') return openVerify(); return openDelivery0(); }
+
+const CTAGS = ['On time', 'Careful with items', 'Polite', 'Good communication', 'Followed instructions', 'Clean vehicle'];
+function paintCourierRate() {
+  const n = S.cstars || 5;
+  sheet(`<h2>Rate your courier</h2><div class="stars">${[1, 2, 3, 4, 5].map(i => `<button class="${i <= n ? 'on' : ''}" data-a="cstar" data-id="${i}" aria-label="${i} stars">★</button>`).join('')}</div><div class="dots" style="justify-content:center;margin:6px 0">${CTAGS.map(t => `<button class="chip ${(S.ctags || []).indexOf(t) >= 0 ? 'on' : ''}" data-a="ctag" data-id="${esc(t)}">${t}</button>`).join('')}</div><div class="fld"><label for="crv">Comment (optional)</label><textarea id="crv" maxlength="500">${esc(($('#crv') || {}).value || '')}</textarea></div><button class="btn" data-a="csubmit">Submit</button>`);
+}
+
 /* ---------- settings + theme ---------- */
 function applyTheme() {
   const dark = S.mode === 'dark' || (S.mode === 'system' && window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches);
@@ -3184,13 +3445,13 @@ const SET_SECTIONS = [
   { title: 'What you see', rows: [['lang', '🌐', 'App language', 'Language of menus and buttons'], ['tlang', '🈯', 'Translation', 'Language to translate posts into'], ['content', '👀', 'Content and data', 'Data saver and media'], ['currency', '💱', 'Display currency', 'Show prices in the currency you prefer']] },
   { title: 'Your app and media', rows: [['appearance', '🌗', 'Appearance', 'Light or dark, accent colour'], ['media', '🖼️', 'Media, storage and cache', 'Data saver, clear cache'], ['install', '📲', 'Install KiHelp', 'Add it to your home screen']] },
   { title: 'Family center', rows: [['family', '👪', 'Family center', 'Supervision tools (coming soon)']] },
-  { title: 'Your orders and funds', rows: [['orders', '🧾', 'Orders', 'Track what you bought and sold'], ['rfq', '📨', 'Quotes (RFQ)', 'Ask suppliers for prices or answer requests'], ['deliver', '🚚', 'Delivery', 'Find a courier or work as one'], ['funds', '💰', 'Funds and payouts', 'Wallet balance']] },
+  { title: 'Your orders and funds', rows: [['orders', '🧾', 'Orders', 'Track what you bought and sold'], ['rfq', '📨', 'Quotes (RFQ)', 'Ask suppliers for prices or answer requests'], ['deliver', '🚚', 'Delivery', 'Find a courier or work as one'], ['money', '💳', 'Money wallet', 'Balance, top up and escrow'], ['pro', '⭐', 'KiHelp Pro', 'Unlimited quotes and store analytics'], ['rentals', '🔑', 'Rentals', 'Rent items with a protected deposit'], ['groupbuy', '👥', 'Group buying', 'Buy in bulk with neighbours'], ['sosc', '🆘', 'Emergency contacts', 'People who get your SOS alerts'], ['admin', '🛡️', 'Admin tools', 'Courier approvals, SOS alerts, revenue'], ['funds', '💰', 'Funds and payouts', 'Wallet balance']] },
   { title: 'Help and support', rows: [['help', '❓', 'Help and support', 'Contact us or report a problem'], ['privacypol', '📄', 'Privacy Policy', ''], ['terms', '📜', 'Terms of Use', ''], ['rules', '🤝', 'Community rules', '']] },
   { title: 'Account', rows: [['accounts', '👤', 'Switch or add account', ''], ['logout', '↩️', 'Log out', ''], ['delete', '🗑️', 'Delete my account', 'Hidden for 30 days, then deleted']] }
 ];
 function settingsListHTML() {
   const q = (S.setq || '').trim().toLowerCase();
-  const secs = SET_SECTIONS.map(s => ({ title: s.title, rows: s.rows.filter(r => !q || (r[2] + ' ' + r[3] + ' ' + s.title).toLowerCase().includes(q)) })).filter(s => s.rows.length);
+  const secs = SET_SECTIONS.map(s => ({ title: s.title, rows: s.rows.filter(r => r[0] !== 'admin' || S.isAdmin).filter(r => !q || (r[2] + ' ' + r[3] + ' ' + s.title).toLowerCase().includes(q)) })).filter(s => s.rows.length);
   return secs.length ? secs.map(s => `<h3 class="sub setsec">${s.title}</h3>` + s.rows.map(r => `<button class="setrow" data-a="setgo" data-id="${r[0]}"><span class="si">${r[1]}</span><span class="tx"><b>${r[2]}</b>${r[3] ? `<small>${r[3]}</small>` : ''}</span><span class="chev">›</span></button>`).join('')).join('') : '<div class="empty" style="padding:40px 24px">No settings match.</div>';
 }
 function openSettingsHub() {
@@ -3273,7 +3534,7 @@ const ACT = {
   settings: () => openSettingsHub(),
   setprof: () => { setPageKey = null; S.ovStack.length = 0; $('#over').innerHTML = ''; S.tab = 'me'; render(); refresh(); },
   setgo: id => {
-    const m = { saved: () => openSaved(), wallet: () => openWallet(), funds: () => openWallet(), lives: () => openMyLives(), blocked: () => openBlocked(), dash: () => openDashboard(false), pro: () => openDashboard(true), privacypol: () => openLegal('privacy'), terms: () => openLegal('terms'), rules: () => openLegal('rules'), accounts: () => ACT.accounts(), logout: () => ACT.logout(), delete: () => ACT.delacct(), install: () => ACT.install(), invite: () => ACT.invite(), freq: () => openFollowReqs(), tags: () => openTagReqs(), collab: () => openCollabs(), ssearch: () => openSavedSearches(), lists: () => openLists(), drafts: () => openDrafts(), qr: () => ACT.qr('me'), deliver: () => { S.dtab = 'find'; openDelivery(); }, orders: () => { S.otab = 'buy'; openOrders(); }, rfq: () => { S.rtab = 'mine'; openRfqHub(); } };
+    const m = { saved: () => openSaved(), wallet: () => openWallet(), funds: () => openWallet(), lives: () => openMyLives(), blocked: () => openBlocked(), dash: () => openDashboard(false), pro: () => openDashboard(true), privacypol: () => openLegal('privacy'), terms: () => openLegal('terms'), rules: () => openLegal('rules'), accounts: () => ACT.accounts(), logout: () => ACT.logout(), delete: () => ACT.delacct(), install: () => ACT.install(), invite: () => ACT.invite(), freq: () => openFollowReqs(), tags: () => openTagReqs(), collab: () => openCollabs(), ssearch: () => openSavedSearches(), money: () => openMoney(), pro: () => openPro(), rentals: () => openRentals(), groupbuy: () => openGroupBuys(), sosc: () => openEmergency(), admin: () => openAdmin(), lists: () => openLists(), drafts: () => openDrafts(), qr: () => ACT.qr('me'), deliver: () => { S.dtab = 'find'; openDelivery(); }, orders: () => { S.otab = 'buy'; openOrders(); }, rfq: () => { S.rtab = 'mine'; openRfqHub(); } };
     if (m[id]) m[id](); else openSetPage(id);
   },
   defvis: id => { S.defVis = id; saveSettings(); openSettings(); },
@@ -3336,6 +3597,145 @@ const ACT = {
     p.adl = v; p.dl = true; closeSheet(); toast(v ? 'People can now save this' : 'Saving turned off');
   },
   search: () => openSearch(),
+  moneyhub: () => openMoney(),
+  rentalhub: () => openRentals(),
+  gbhub: () => openGroupBuys(),
+  tripclose: () => { const e = $('#tripv'); if (e) e.remove(); },
+  topup: async id => {
+    const amt = +id; if (S.chapa) {
+      try { const { data: { session } } = await sb.auth.getSession(); const r = await fetch(SUPA_URL + '/functions/v1/chapa', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + (session ? session.access_token : ''), apikey: SUPA_KEY }, body: JSON.stringify({ action: 'init', amount: amt, return_url: publicBase() }) }); const j = await r.json(); if (!r.ok) throw new Error(j.error || 'Payment failed'); localStorage.setItem('kihelp.tx', j.tx_ref); location.href = j.checkout_url; } catch (e) { toast(String(e.message || 'Could not start the payment')); }
+      return;
+    }
+    const { error } = await sb.rpc('money_topup_test', { p_amount: amt }); if (error) return toast((error.message || 'Could not add').replace(/^.*?:\s*/, '')); toast('Test money added'); openMoney();
+  },
+  paywallet: async () => {
+    const o = (S.orders || []).find(x => x.id === S.curOrder); if (!o) return; const fee = o.total >= 3000 ? Math.round(o.total * 0.025 * 100) / 100 : 0; const { data } = await sb.rpc('my_money');
+    sheet(`<h2>Pay from wallet</h2><div class="specs"><div><span>Item</span><b>${etb(o.total)}</b></div>${fee ? `<div><span>SafePay fee (2.5%)</span><b>${etb(fee)}</b></div>` : ''}<div><span>Total</span><b>${etb(o.total + fee)}</b></div><div><span>Your balance</span><b>${etb(data)}</b></div></div><p class="ls">The money is held safely. The seller gets it when you confirm you received the item. If the order is canceled you get everything back.</p><button class="btn" data-a="paygo">Pay ${etb(o.total + fee)}</button><button class="btn alt" data-a="moneyhub">Add money first</button>`);
+  },
+  paygo: async () => { const { error } = await sb.rpc('pay_order', { p_order: S.curOrder, p_protect: true }); if (error) return toast((error.message || 'Could not pay').replace(/^.*?:\s*/, '')); closeSheet(); toast('Paid. Your money is held in escrow.'); S.otab = 'buy'; openOrders(); },
+  dpay: id => { if (S.dreq) { S.dreq.pay = id; paintDelReq(); } },
+  boost: id => sheet(`<h2>Promote this listing</h2><p class="ls" style="margin-bottom:8px">Your item appears first in Market with a "Sponsored" label. Paid from your wallet.</p>${[[3, 50], [7, 100], [14, 180]].map(([d, p]) => `<button class="optrow" data-a="boostgo" data-id="${id}" data-d="${d}">${d} days <span class="ls">${p} ETB</span></button>`).join('')}`),
+  boostgo: async (id, el) => { const { error } = await sb.rpc('boost_product', { p_product: +id, p_days: +el.dataset.d }); if (error) return toast((error.message || 'Could not promote').replace(/^.*?:\s*/, '')); closeSheet(); try { await loadProducts(); } catch (e) {} render(true); toast('Your listing is promoted'); },
+  buypro: async id => { const { error } = await sb.rpc('buy_pro', { p_months: +id }); if (error) return toast((error.message || 'Could not buy').replace(/^.*?:\s*/, '')); toast('Welcome to KiHelp Pro'); openPro(); },
+  rtab2: id => { S.rtab2 = id; openRentals(); },
+  rentreq: id => { const l = S.products.find(x => x.id == id); if (!l) return; S.rentProd = l; const t = new Date(Date.now() + 864e5).toISOString().slice(0, 10); sheet(`<h2>Request to rent</h2><p><b>${esc(l.title)}</b></p><div class="lkrow"><div class="fld"><label for="rfrom">From</label><input id="rfrom" type="date" value="${t}" min="${t}"></div><div class="fld"><label for="rto">To</label><input id="rto" type="date" value="${t}" min="${t}"></div></div><p class="ls">${etb(l.rentDay)} per day. Refundable deposit ${etb(l.deposit)}.</p><button class="btn" data-a="rentgo">Send request</button>`); },
+  rentgo: async () => { const l = S.rentProd, a = ($('#rfrom') || {}).value, b = ($('#rto') || {}).value; if (!l || !a || !b) return; const { error } = await sb.rpc('request_rental', { p_product: l.id, p_start: a, p_end: b }); if (error) return toast((error.message || 'Could not send').replace(/^.*?:\s*/, '')); closeSheet(); toast('Request sent to the owner'); openRentals(); },
+  rentopen: id => openRentalSheet(id),
+  rentresp: async (id, el) => { const r = S.curRental; if (!r) return; const { error } = await sb.rpc('respond_rental', { p_rental: r.id, p_accept: el.dataset.v === '1' }); if (error) return toast('Could not update'); closeSheet(); openRentals(); },
+  rentpay: async () => { const r = S.curRental; if (!r) return; const { error } = await sb.rpc('pay_rental', { p_rental: r.id }); if (error) return toast((error.message || 'Could not pay').replace(/^.*?:\s*/, '')); toast('Paid into escrow'); openRentalSheet(r.id); },
+  rentfin: async () => { const r = S.curRental; if (!r) return; const { error } = await sb.rpc('finish_rental', { p_rental: r.id, p_claim: parseFloat(($('#rclaim') || {}).value) || 0, p_note: ($('#rcnote') || {}).value || '' }); if (error) return toast((error.message || 'Could not close').replace(/^.*?:\s*/, '')); closeSheet(); toast('Rental closed. Payments released.'); openRentals(); },
+  rentcancel: async () => { const r = S.curRental; if (!r || !confirm('Cancel this rental?')) return; const { error } = await sb.rpc('cancel_rental', { p_rental: r.id }); if (error) return toast('Could not cancel'); closeSheet(); openRentals(); },
+  gbnew: () => sheet('<h2>Start a group buy</h2><div class="fld"><label for="gbt">What are you buying?</label><input id="gbt" maxlength="100" placeholder="e.g. 50 kg sack of teff"></div><div class="fld"><label for="gbd">Details</label><textarea id="gbd" maxlength="1000" placeholder="Supplier, pickup place, quality"></textarea></div><div class="lkrow"><div class="fld"><label for="gbu">Price each (ETB)</label><input id="gbu" type="number" inputmode="decimal" min="1"></div><div class="fld"><label for="gbn">Target items</label><input id="gbn" type="number" inputmode="numeric" min="2"></div></div><div class="fld"><label for="gbdays">Days to join</label><input id="gbdays" type="number" inputmode="numeric" min="1" max="60" value="7"></div><button class="btn" data-a="gbmake">Start</button>'),
+  gbmake: async () => { const { error } = await sb.rpc('create_group_buy', { p_title: ($('#gbt') || {}).value || '', p_desc: ($('#gbd') || {}).value || '', p_unit: parseFloat(($('#gbu') || {}).value), p_target: parseInt(($('#gbn') || {}).value, 10), p_days: parseInt(($('#gbdays') || {}).value, 10) }); if (error) return toast('Check the title, price and target'); closeSheet(); toast('Group buy started'); openGroupBuys(); },
+  gbopen: id => openGroupBuy(id),
+  gbjoin: async () => { const g = S.curGb; if (!g) return; const { error } = await sb.rpc('join_group_buy', { p_buy: g.id, p_qty: parseInt(($('#gbq') || {}).value, 10) || 1 }); if (error) return toast((error.message || 'Could not join').replace(/^.*?:\s*/, '')); closeSheet(); toast('You joined. Your payment is held safely.'); openGroupBuys(); },
+  gbleave: async () => { const g = S.curGb; if (!g) return; const { error } = await sb.rpc('leave_group_buy', { p_buy: g.id }); if (error) return toast('Could not leave'); closeSheet(); toast('Refunded to your wallet'); openGroupBuys(); },
+  gbdone: async () => { const g = S.curGb; if (!g) return; const { error } = await sb.rpc('complete_group_buy', { p_buy: g.id }); if (error) return toast((error.message || 'Could not complete').replace(/^.*?:\s*/, '')); closeSheet(); toast('Done. Payment sent to your wallet.'); openGroupBuys(); },
+  gbcancel: async () => { const g = S.curGb; if (!g || !confirm('Cancel and refund everyone?')) return; await sb.rpc('cancel_group_buy', { p_buy: g.id }); closeSheet(); openGroupBuys(); },
+  versend: async () => {
+    const idf = $('#vidf') && $('#vidf').files[0]; if (!idf) return toast('Add a photo of your ID'); busy('#vsend', true, 'Uploading...');
+    try { const a = await uploadMedia(idf), lf = $('#vlicf') && $('#vlicf').files[0], b = lf ? await uploadMedia(lf) : null; const { error } = await sb.rpc('submit_courier_verification', { p_id_type: $('#vid').value, p_id_photo: a.url, p_license: b ? b.url : '', p_vehicle: $('#vveh').value, p_plate: $('#vplt').value }); if (error) throw error; toast('Sent. An admin will review it.'); openVerify(); } catch (e) { busy('#vsend', false, 'Send for review'); toast('Could not send the documents'); }
+  },
+  crok: async id => { const { error } = await sb.rpc('review_courier', { p_user: id, p_approve: true, p_note: '' }); if (error) return toast('Could not approve'); toast('Courier approved'); openAdmin(); },
+  crno: async id => { const n = prompt('Why is it not approved?') || ''; const { error } = await sb.rpc('review_courier', { p_user: id, p_approve: false, p_note: n }); if (error) return toast('Could not update'); openAdmin(); },
+  tripshare: async id => {
+    const { data, error } = await sb.rpc('create_trip_share', { p_job: id }); if (error) return toast('Could not create the link'); const url = publicBase() + '#t=' + data;
+    try { if (navigator.share) { await navigator.share({ title: 'Follow my delivery', text: 'Follow my delivery live:', url }); return; } } catch (e) { if (e && e.name === 'AbortError') return; }
+    try { await navigator.clipboard.writeText(url); toast('Trip link copied. Send it to family or friends.'); } catch (e) { prompt('Copy this trip link', url); }
+  },
+  locshare: id => {
+    if (S.locJob === id) { navigator.geolocation.clearWatch(S.locWatch); S.locJob = null; toast('Stopped sharing your location'); return openJob(id); }
+    if (!navigator.geolocation) return toast('Location is not available'); S.locJob = id; let last = 0;
+    S.locWatch = navigator.geolocation.watchPosition(p => { if (Date.now() - last < 15000) return; last = Date.now(); sb.rpc('update_courier_location', { p_job: id, p_lat: p.coords.latitude, p_lng: p.coords.longitude }).then(() => {}, () => {}); }, () => toast('Location permission was not given'), { enableHighAccuracy: true, maximumAge: 10000 });
+    toast('Sharing your live location with the customer'); openJob(id);
+  },
+  sos: id => { S.sosJob = id; sheet(`<h2>🆘 Emergency</h2><p class="ls" style="margin-bottom:8px">If you are in danger, call now.</p><div class="dots"><a class="btn" style="background:#e5484d" href="tel:991">Police 991</a><a class="btn" style="background:#e5484d" href="tel:907">Ambulance 907</a><a class="btn" style="background:#e5484d" href="tel:939">Fire 939</a></div><button class="btn alt" style="margin-top:10px" data-a="sosgo">Send an SOS alert with my location</button><button class="btn alt" data-a="sosms">Text my emergency contacts</button>`); },
+  sosgo: () => { const send = (lat, lng) => sb.rpc('send_sos', { p_job: S.sosJob || null, p_lat: lat, p_lng: lng, p_note: '' }).then(r => { closeSheet(); toast(r.error ? 'Could not send the alert' : 'SOS sent to KiHelp and the other person'); }); if (!navigator.geolocation) return send(null, null); navigator.geolocation.getCurrentPosition(p => send(p.coords.latitude, p.coords.longitude), () => send(null, null), { timeout: 8000 }); },
+  sosms: async () => { const { data } = await sb.from('emergency_contacts').select('name,phone'); const L = data || []; if (!L.length) { closeSheet(); toast('Add emergency contacts in Settings first'); return; } const go = (lat, lng) => { const body = encodeURIComponent('I need help. ' + (lat != null ? gmapsLink(lat, lng) : 'My location is unavailable.')); location.href = 'sms:' + L.map(c => c.phone).join(',') + '?body=' + body; }; if (!navigator.geolocation) return go(null, null); navigator.geolocation.getCurrentPosition(p => go(p.coords.latitude, p.coords.longitude), () => go(null, null), { timeout: 8000 }); },
+  emadd: async () => { const n = ($('#emn') || {}).value.trim(), p = ($('#emp') || {}).value.trim(); if (!n || p.length < 6) return toast('Add a name and phone number'); const { error } = await sb.from('emergency_contacts').insert({ user_id: S.user.id, name: n, phone: p }); if (error) return toast('You can add up to 5 contacts'); openEmergency(); },
+  emdel: async id => { await sb.from('emergency_contacts').delete().eq('id', +id); openEmergency(); },
+  ratecourier: id => { S.rateJob = id; S.cstars = 5; S.ctags = []; paintCourierRate(); },
+  cstar: id => { S.cstars = +id; paintCourierRate(); },
+  ctag: id => { S.ctags = S.ctags || []; const i = S.ctags.indexOf(id); if (i >= 0) S.ctags.splice(i, 1); else if (S.ctags.length < 5) S.ctags.push(id); paintCourierRate(); },
+  csubmit: async () => { const { error } = await sb.rpc('submit_courier_review', { p_job: S.rateJob, p_rating: S.cstars || 5, p_body: ($('#crv') || {}).value || '', p_tags: S.ctags || [] }); if (error) return toast((error.message || 'Could not save').replace(/^.*?:\s*/, '')); closeSheet(); toast('Thanks for rating your courier'); },
+  pvmute: (id, el) => { S.feedMuted = !S.feedMuted; document.querySelectorAll('.pvid video').forEach(v => { v.muted = S.feedMuted; }); document.querySelectorAll('.pvmute').forEach(b => { b.textContent = S.feedMuted ? '🔇' : '🔊'; }); },
+  livefeed: () => openLiveFeed(),
+  lfclose: () => closeLiveFeed(),
+  lvtop: () => { const L = S.live; if (!L) return; L.chatTop = !L.chatTop; liveTools(); paintLiveMsgs(); },
+  lvauto: () => { const L = S.live; if (!L) return; L.autoTr = !L.autoTr; if (L.autoTr) L.msgs.forEach(m => { if (m.uid !== S.user.id && !looksEnglish(m.t)) autoTranslateLive(m); }); liveTools(); paintLiveMsgs(); toast(L.autoTr ? 'Chat is translated for you' : 'Auto-translate off'); },
+  lvtr: async id => { const L = S.live, m = L && L.msgs.find(x => String(x.id) === String(id)); if (m) autoTranslateLive(m); },
+  lvask: () => sheet('<h2>Ask the host</h2><div class="fld"><textarea id="lvq" maxlength="200" placeholder="Type your question"></textarea></div><button class="btn" data-a="lvasksend">Send question</button>'),
+  lvasksend: async () => { const L = S.live, t = (($('#lvq') || {}).value || '').trim(); if (!L || !t) return; const { error } = await sb.from('live_messages').insert({ stream_id: L.id, user_id: S.user.id, body: t, kind: 'question' }); closeSheet(); toast(error ? 'Question not sent' : 'Question sent to the host'); },
+  lvsuper: () => sheet(`<h2>Super Chat</h2><p class="ls" style="margin-bottom:8px">Your message is highlighted for the host. The host gets 90%. Paid from your wallet (test money for now).</p><div class="dots">${[20, 50, 100, 200, 500].map(a => `<button class="chip ${S.scAmt === a ? 'on' : ''}" data-a="lvscamt" data-id="${a}">${a} ETB</button>`).join('')}</div><div class="fld" style="margin-top:8px"><input id="lvst" maxlength="200" placeholder="Your message"></div><button class="btn" data-a="lvscgo">Send Super Chat</button>`),
+  lvscamt: id => { S.scAmt = +id; document.querySelectorAll('[data-a="lvscamt"]').forEach(b => b.classList.toggle('on', +b.dataset.id === S.scAmt)); },
+  lvscgo: async () => { const L = S.live; if (!L) return; const { error } = await sb.rpc('send_super_chat', { p_stream: L.id, p_text: ($('#lvst') || {}).value || '', p_amount: S.scAmt || 20 }); if (error) return toast((error.message || 'Could not send').replace(/^.*?:\s*/, '')); closeSheet(); toast('Super Chat sent'); },
+  lvvote: async id => { const L = S.live; if (!L || !L.poll) return; const { error } = await sb.rpc('vote_live_poll', { p_poll: L.poll.id, p_idx: +id }); if (error) return toast('Could not vote'); liveTick(); },
+  lvpollend: async () => { const L = S.live; if (!L || !L.poll) return; await sb.rpc('close_live_poll', { p_poll: L.poll.id }); L.poll = null; paintLiveX(); },
+  lvhost: async () => {
+    const L = S.live; if (!L) return; const { data } = await sb.from('live_messages').select('id,user_id,body').eq('stream_id', L.id).eq('kind', 'question').order('created_at', { ascending: false }).limit(10); const qs = data || []; await loadProfiles(qs.map(q => q.user_id));
+    sheet(`<h2>Live tools</h2><h3 class="sub" style="padding:0 0 4px">Who can chat</h3><div class="dots"><button class="chip ${L.mode === 'open' || !L.mode ? 'on' : ''}" data-a="lvmode" data-id="open">Everyone</button><button class="chip ${L.mode === 'followers' ? 'on' : ''}" data-a="lvmode" data-id="followers">Followers only</button><button class="chip ${L.mode === 'slow' ? 'on' : ''}" data-a="lvmode" data-id="slow">Slow mode (10 s)</button></div>
+      <h3 class="sub" style="padding:12px 0 4px">Pinned message</h3><div class="fld"><input id="lvpin" maxlength="300" placeholder="Pin a message for everyone" value="${esc(L.pinTxt || '')}"></div><button class="btn alt" data-a="lvpinsave">Save pinned message</button>
+      <h3 class="sub" style="padding:12px 0 4px">Start a poll</h3><div class="fld"><input id="lvpq" maxlength="140" placeholder="Question"></div><div class="lkrow"><input id="lvp1" maxlength="40" placeholder="Option 1"><input id="lvp2" maxlength="40" placeholder="Option 2"></div><div class="lkrow" style="margin-top:6px"><input id="lvp3" maxlength="40" placeholder="Option 3 (optional)"><input id="lvp4" maxlength="40" placeholder="Option 4 (optional)"></div><button class="btn alt" style="margin-top:8px" data-a="lvpollgo">Start poll</button>
+      <h3 class="sub" style="padding:12px 0 4px">Questions from viewers</h3>${qs.length ? qs.map(q => `<button class="optrow" data-a="lvpinq" data-id="${q.id}"><span>${esc(nameOf(q.user_id))}: ${esc(q.body)}</span><span class="ls">Pin</span></button>`).join('') : '<div class="ls">No questions yet.</div>'}`);
+    S.lvQs = qs;
+  },
+  lvmode: async id => { const { error } = await sb.rpc('set_live_chat_mode', { p_mode: id, p_slow: 10 }); if (error) return toast('Could not change'); if (S.live) S.live.mode = id; closeSheet(); toast(id === 'open' ? 'Everyone can chat' : id === 'followers' ? 'Only followers can chat' : 'Slow mode on'); },
+  lvpinsave: async () => { await sb.rpc('pin_live_text', { p_text: ($('#lvpin') || {}).value || '' }); closeSheet(); liveTick(); toast('Pinned'); },
+  lvpinq: async id => { const q = (S.lvQs || []).find(x => String(x.id) === String(id)); if (!q) return; await sb.rpc('pin_live_text', { p_text: 'Q: ' + q.body }); closeSheet(); liveTick(); toast('Question pinned'); },
+  lvpollgo: async () => { const q = (($('#lvpq') || {}).value || '').trim(), o = [1, 2, 3, 4].map(i => (($('#lvp' + i) || {}).value || '').trim()).filter(Boolean); if (q.length < 3 || o.length < 2) return toast('Add a question and at least 2 options'); const { error } = await sb.rpc('create_live_poll', { p_question: q, p_options: o }); if (error) return toast('Could not start the poll'); closeSheet(); liveTick(); },
+  gmreply: id => { const m = gMsg(id); closeSheet(); if (!m) return; S.gReply = m; paintGReply(); const i = $('#gi'); if (i) i.focus(); },
+  gmreplyx: () => { S.gReply = null; paintGReply(); },
+  gmreact: async (id, el) => {
+    const m = gMsg(id), e = el.dataset.e; closeSheet(); const G = S.g; if (!m || !G) return; G.rx = G.rx || {}; const arr = G.rx[m.id] = G.rx[m.id] || [], mine = arr.find(r => r.user_id === S.user.id);
+    if (mine && mine.emoji === e) { await sb.from('group_message_reactions').delete().eq('message_id', m.id).eq('user_id', S.user.id); G.rx[m.id] = arr.filter(r => r !== mine); }
+    else { const { error } = await sb.from('group_message_reactions').upsert({ message_id: m.id, user_id: S.user.id, emoji: e }); if (error) return toast('Could not react'); if (mine) mine.emoji = e; else arr.push({ message_id: m.id, user_id: S.user.id, emoji: e }); }
+    G.rxSig = null; paintGroupMsgs();
+  },
+  vcexp: id => { const c = +id; if (S.vcExp.has(c)) S.vcExp.delete(c); else S.vcExp.add(c); paintVList(); },
+  vaddcmt: async id => {
+    const i = $('#vci'), t = i ? i.value.trim() : ''; if (!t) return; const row = { video_id: id, user_id: S.user.id, content: t }; if (S.vcParent && S.vcParent.v === id) row.parent_id = S.vcParent.id;
+    const { error } = await sb.from('video_comments').insert(row); if (error) return toast('Could not comment'); i.value = ''; if (row.parent_id) S.vcExp.add(row.parent_id); S.vcParent = null; paintVComments(id);
+  },
+  cpriv: (id, el) => { const c = postComment(el); closeSheet(); if (!c || c.uid === S.user.id) return toast('Pick a comment from someone else'); closeCpanel(); openThread(c.uid, 'About your comment "' + (c.t || '').slice(0, 50) + '": '); },
+  paud: id => sheet(`<h2>Who can comment</h2>${[['everyone', '🌍 Everyone'], ['followers', '👥 People who follow me'], ['friends', '🤝 Friends (follow each other)'], ['off', '🚫 No one']].map(([k, l]) => `<button class="optrow" data-a="paudset" data-id="${id}" data-v="${k}">${l}</button>`).join('')}`),
+  paudset: async (id, el) => {
+    const v = el.dataset.v, p = findPost(id); closeSheet(); if (!p) return; const patch = v === 'off' ? { comments_enabled: false } : { comments_enabled: true, comment_audience: v };
+    const { error } = await sb.from('posts').update(patch).eq('id', p.id).eq('user_id', S.user.id); if (error) return toast('Could not update'); p.cmOn = v !== 'off'; p.aud = v === 'off' ? p.aud : v; repaint(); toast('Saved');
+  },
+  evrx: async (id, el) => {
+    const e = el.dataset.e, { data } = await sb.from('event_reactions').select('emoji').eq('event_id', id).eq('user_id', S.user.id).maybeSingle();
+    if (data && data.emoji === e) await sb.from('event_reactions').delete().eq('event_id', id).eq('user_id', S.user.id); else await sb.from('event_reactions').upsert({ event_id: id, user_id: S.user.id, emoji: e }); paintEventSocial(id);
+  },
+  evcsend: async id => { const i = $('#evci'), t = i ? i.value.trim() : ''; if (!t) return; const { error } = await sb.from('event_comments').insert({ event_id: id, user_id: S.user.id, body: t }); if (error) return toast('Could not comment'); paintEventSocial(id); },
+  evcdel: async id => { await sb.from('event_comments').delete().eq('id', +id); if (S.ev) paintEventSocial(S.ev.id); },
+  copylink: async (id, el) => {
+    const k = el.dataset.k, base = publicBase(), path = { post: '#p=', video: '#v=', event: '#e=', listing: '#m=', product: '#m=', group: '#g=' }[k] || '#p=', url = base + path + id;
+    try { if (navigator.share && k !== 'copy') { await navigator.share({ url }); return; } } catch (e) { if (e && e.name === 'AbortError') return; }
+    try { await navigator.clipboard.writeText(url); toast('Link copied'); } catch (e) { prompt('Copy this link', url); }
+  },
+  pinloc: () => openMapPicker(),
+  mapx: () => { const e = $('#mapov'); if (e) e.remove(); S.map = null; },
+  mapme: () => { if (!navigator.geolocation) return toast('Location is not available'); navigator.geolocation.getCurrentPosition(p => { if (S.mapPut) S.mapPut(p.coords.latitude, p.coords.longitude); }, () => toast('Location permission was not given'), { timeout: 10000 }); },
+  mapdone: async () => {
+    const t = S.pinTmp; if (!t) return toast('Tap the map to place the pin'); let name = null;
+    try { const r = await fetch('https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=16&lat=' + t.lat + '&lon=' + t.lng), j = await r.json(), a = j.address || {}; name = [a.road || a.suburb || a.neighbourhood, a.city || a.town || a.village || a.state].filter(Boolean).join(', ').slice(0, 120) || null; } catch (e) {}
+    S.pin = { lat: t.lat, lng: t.lng, name }; const b = $('#pinbtn'); if (b) b.textContent = '📍 ' + (name || 'Location pinned') + ' (tap to change)'; ACT.mapx();
+  },
+  viewmap: id => { const l = S.products.find(x => x.id == id); if (l && l.lat != null) openMapView(l.lat, l.lng, l.place || l.title); },
+  vtrans: id => {
+    closeSheet(); const v = S.videos.find(x => x.id === id); if (!v || v.uid !== S.user.id) return;
+    setTimeout(() => sheet('<h2>Auto captions</h2><p class="ls" style="margin-bottom:8px">Which language is spoken in this video?</p><button class="optrow" data-a="vtgo" data-id="' + id + '" data-l="auto">🔎 Detect automatically</button><button class="optrow" data-a="vtgo" data-id="' + id + '" data-l="am">አማርኛ Amharic</button><button class="optrow" data-a="vtgo" data-id="' + id + '" data-l="en">English</button><button class="optrow" data-a="vtgo" data-id="' + id + '" data-l="sw">Kiswahili</button><button class="optrow" data-a="vtgo" data-id="' + id + '" data-l="ar">العربية Arabic</button><button class="optrow" data-a="vtgo" data-id="' + id + '" data-l="fr">Français</button>'), 60);
+  },
+  vtgo: async (id, el) => {
+    const lang = el.dataset.l; closeSheet(); toast('Listening to your video. This can take a minute.');
+    try {
+      const { data: { session } } = await sb.auth.getSession();
+      const call = async body => { const r = await fetch(SUPA_URL + '/functions/v1/transcribe', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + (session ? session.access_token : ''), apikey: SUPA_KEY }, body: JSON.stringify(body) }); const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || 'Could not generate captions'); return j; };
+      const st = await call({ action: 'start', video_id: id, language: lang });
+      for (let i = 0; i < 60; i++) { await new Promise(r => setTimeout(r, 4000)); const c = await call({ action: 'check', job: st.job }); if (c.status === 'done') { toast('Captions ready: ' + c.label); return ACT.vcc(id); } if (c.status === 'error') throw new Error(c.error || 'No speech found'); }
+      toast('Still working. Open Captions again in a minute.');
+    } catch (e) { toast(String(e.message || 'Could not generate captions')); }
+  },
   rpview: (id, el) => { const p = findPost(id), L = ((p && p.orig && p.orig.media) || []).filter(m => m.type !== 'audio'); if (L.length) openViewer(L, +el.dataset.i || 0, true); },
   holdcancel: () => holdFinish(false),
   holdsend: () => holdFinish(true),
@@ -3353,7 +3753,7 @@ const ACT = {
     const on = !(S.pf[id] || {}).verified; const { error } = await sb.rpc('set_verified', { p_user: id, p_verified: on }); if (error) return toast('Only admins can do this');
     S.pf[id] = Object.assign({}, S.pf[id], { verified: on }); if (S.prof && $('#pposts')) paintProfile(); repaint(); toast(on ? 'Account verified' : 'Badge removed');
   },
-  vtrans: async id => {
+  vtrans_old: async id => {
     closeSheet(); const v = S.videos.find(x => x.id === id); if (!v || v.uid !== S.user.id) return; toast('Listening to your video. This can take a minute.');
     try {
       const { data: { session } } = await sb.auth.getSession();
@@ -3448,7 +3848,7 @@ const ACT = {
   evmdel: async id => { if (!confirm('Delete this photo or video?')) return; const { error } = await sb.from('event_media').delete().eq('id', +id); if (error) return toast('Could not delete'); toast('Deleted'); if (S.ev) paintEventMedia(S.ev.id, true); },
   vclike: async id => { const c = videoComment(id); if (c) await setCReaction(c, c.my ? null : '❤️', 'v'); },
   creact: async (id, el) => { const bar = $('#rxbar'); if (bar) bar.remove(); const e = el.dataset.e, v = el.dataset.k === 'v', c = v ? videoComment(id) : postComment(el); if (c) await setCReaction(c, c.my === e ? null : e, v ? 'v' : 'p'); },
-  vcreply: id => { const c = videoComment(id), i = $('#vci'); if (!c || !i) return; i.value = '@' + c.w + ' '; i.focus(); },
+  vcreply: id => { const c = videoComment(id), i = $('#vci'); if (!c || !i) return; S.vcParent = { id: c.pid || c.id, name: c.w, v: c.vid }; if (c.pid) i.value = '@' + c.w + ' '; paintVList(); i.focus(); },
   vcmore: (id, el) => {
     const c = videoComment(id); if (!c) return; const own = c.uid === S.user.id, v = S.videos.find(x => x.id === c.vid), vOwner = v && v.uid === S.user.id;
     sheet(`<h2>Comment</h2><button class="optrow" data-a="vccopy" data-id="${c.id}">Copy text</button><button class="optrow" data-a="vctr" data-id="${c.id}">See translation</button>
@@ -3462,7 +3862,7 @@ const ACT = {
     const p = findPost(el.dataset.p), c = p && p.cm.find(x => String(x.id) === String(id)); if (!c) return; const own = c.uid === S.user.id, owner = p.uid === S.user.id;
     sheet(`<h2>Comment</h2><button class="optrow" data-a="ccopy" data-id="${c.id}" data-p="${p.id}">Copy text</button>
       <button class="optrow" data-a="ctr" data-id="${c.id}" data-p="${p.id}">See translation</button>
-      ${owner ? `<button class="optrow" data-a="cpin" data-id="${c.id}" data-p="${p.id}">${c.pin ? '📌 Unpin comment' : '📌 Pin comment'}</button>` : ''}
+      ${owner ? `<button class="optrow" data-a="cpin" data-id="${c.id}" data-p="${p.id}">${c.pin ? '📌 Unpin comment' : '📌 Pin comment'}</button><button class="optrow" data-a="cpriv" data-id="${c.id}" data-p="${p.id}">✉️ Reply privately</button>` : ''}
       ${own ? `<button class="optrow" data-a="cedit" data-id="${c.id}">Edit</button>` : ''}${own || owner ? `<button class="optrow red" data-a="cdel" data-id="${c.id}" data-p="${p.id}">🗑️ Delete ${c.pid ? 'reply' : 'comment'}</button>` : ''}${own ? '' : `<button class="optrow red" data-a="rep" data-t="comment" data-id="${c.id}" data-o="${c.uid}">🚩 Report</button><button class="optrow red" data-a="block" data-id="${c.uid}">Block ${esc(c.w)}</button>`}`);
   },
   ccopy: (id, el) => { const p = findPost(el.dataset.p), c = p && p.cm.find(x => String(x.id) === String(id)); closeSheet(); if (c) { try { navigator.clipboard.writeText(c.t); } catch (e) {} toast('Copied'); } },
@@ -3581,7 +3981,7 @@ const ACT = {
     if (M) { toast('Uploading...'); try { const up = M.type === 'audio' ? await uploadAudio(M.file) : await uploadMedia(M.file); mu = up.url; mt = M.type; } catch (e) { return toast(typeof upErr === 'function' ? upErr(e) : 'Upload failed'); } }
     const content = v || (mt === 'audio' ? '🎤 Voice message' : mt === 'video' ? (M && M.note ? '🎥 Video message' : '🎬 Video') : '📷 Photo');
     const { data, error } = await sb.from('comments').insert({ post_id: +id, user_id: S.user.id, content, parent_id: parent, media_url: mu, media_type: mt }).select('id,created_at').single();
-    if (error) return toast('Could not comment');
+    if (error) return toast(error.code === '42501' ? 'The author limited who can comment on this post' : 'Could not comment');
     const p = findPost(id); if (p) p.cm.push({ id: data.id, uid: S.user.id, w: nameOf(S.user.id), t: content, pid: parent, ed: false, at: data.created_at, mu, mt });
     delete S.cmedia[id]; delete S.cdraft[id]; if (parent) S.cmExp.add(parent); S.replyC = null; saveMentions(v, +id); hideMbar(); S.open.add(+id); repaint();
   },
@@ -3688,10 +4088,10 @@ const ACT = {
     sheet(`<h2>Captions</h2>${caps.length ? `<button class="optrow" data-a="capset" data-id="off">Off</button>${caps.map(c => `<button class="optrow" data-a="capset" data-id="${esc(c.lang)}">${esc(c.label)}</button>`).join('')}` : '<p class="ls">This video has no captions yet.</p>'}${caps.length ? `<button class="optrow" data-a="vtext" data-id="${id}">📝 Show transcript</button>` : ''}${v && v.uid === S.user.id ? `<button class="optrow" data-a="vtrans" data-id="${id}">✨ Generate captions automatically</button><button class="optrow" data-a="capadd" data-id="${id}">➕ Add or replace captions</button>` : ''}`);
   },
   capset: id => {
-    closeSheet(); const vid = document.querySelector('video[data-vid="' + (S.capSrc && S.capSrc.id) + '"]'); if (!vid) return;
-    [].slice.call(vid.querySelectorAll('track')).forEach(t => t.remove()); [].slice.call(vid.textTracks || []).forEach(t => { t.mode = 'disabled'; });
-    if (id === 'off') return toast('Captions off'); const c = S.capSrc.caps.find(x => x.lang === id); if (!c) return;
-    const tr = document.createElement('track'); tr.kind = 'subtitles'; tr.srclang = c.lang; tr.label = c.label; tr.default = true; tr.src = URL.createObjectURL(new Blob([c.vtt], { type: 'text/vtt' })); vid.appendChild(tr); try { tr.track.mode = 'showing'; } catch (e) {}
+    closeSheet(); const vid = S.capSrc && S.capSrc.id; if (!vid) return; document.querySelectorAll('.vcap').forEach(e => e.remove()); S.cap = null;
+    if (id === 'off') return toast('Captions off');
+    const c = S.capSrc.caps.find(x => x.lang === id); if (!c) return; const sec = document.querySelector('.vid[data-vid="' + vid + '"]'); if (!sec) return;
+    const d = document.createElement('div'); d.className = 'vcap'; sec.appendChild(d); S.cap = { vid, cues: capParse(c.vtt), el: d }; toast('Captions on: ' + c.label);
   },
   capadd: id => {
     S.capSrc = Object.assign(S.capSrc || {}, { id });
@@ -3746,7 +4146,7 @@ const ACT = {
     const R = S.dreq; if (!R) return; const o = await getOrder(R.orderId), pr = (S.dprov || []).find(p => p.user_id === R.provider); if (!o || !pr) return;
     const e = estimate(o, pr, R.tier), note = ($('#dhn') || {}).value || '';
     busy('#dgo', true, '...');
-    const { error } = await sb.rpc('request_delivery', { p_order: o.id, p_provider: pr.user_id, p_pickup: ($('#dpu') || {}).value || '', p_dest: ($('#ddt') || {}).value || '', p_handling: ('Item: ' + o.title + ' x' + o.qty + (note ? ' · ' + note : '')).slice(0, 300), p_tier: R.tier, p_fee: delFee(pr, R.tier), p_currency: pr.fee_currency, p_from: e.from.toISOString(), p_to: e.to.toISOString() });
+    const { error } = await sb.rpc('request_delivery', { p_order: o.id, p_provider: pr.user_id, p_pickup: ($('#dpu') || {}).value || '', p_dest: ($('#ddt') || {}).value || '', p_handling: ('Item: ' + o.title + ' x' + o.qty + (note ? ' · ' + note : '')).slice(0, 300), p_tier: R.tier, p_fee: delFee(pr, R.tier), p_currency: pr.fee_currency, p_from: e.from.toISOString(), p_to: e.to.toISOString(), p_pay: R.pay || 'cash' });
     if (error) { busy('#dgo', false, 'Send request'); return toast((error.message || 'Could not send').replace(/^.*?:\s*/, '')); }
     closeSheet(); S.dreq = null; toast('Delivery requested. The courier was notified.'); S.otab = S.otab || 'buy'; openOrders();
   },
@@ -3857,7 +4257,8 @@ const ACT = {
     const rows = [l.cond && ['Condition', cap(l.cond)], l.brand && ['Brand', l.brand], l.model && ['Model', l.model], l.origin && ['Made in or ships from', l.origin], (l.moq || 1) > 1 && ['Minimum order', l.moq + ' items'], l.stock != null && ['In stock', l.stock > 0 ? l.stock : 'Out of stock'], l.prep != null && ['Preparation', l.prep + ' day' + (l.prep === 1 ? '' : 's')], l.sample != null && ['Sample price', fmt(l.sample, l.cur)]].filter(Boolean);
     Object.entries(l.attrs || {}).forEach(([k, v]) => rows.push([k, v]));
     const modes = (l.modes || ['retail']).map(m => ({ retail: 'Retail', wholesale: 'Wholesale', custom: 'Custom-made' })[m]).filter(Boolean);
-    const canBuy = !mine && !out && (l.opt === 'fixed' || l.opt === 'bulk' || l.opt === 'negotiable');
+    const canBuy = !mine && !out && l.kind !== 'rental' && (l.opt === 'fixed' || l.opt === 'bulk' || l.opt === 'negotiable');
+    if (!mine) { try { sb.rpc('track_view', { p_product: l.id }).then(() => {}, () => {}); } catch (e) {} }
     sheet(`<div class="dm">${l.media ? media(l.media, '') : `<div class="ph" style="--h:${l.h}"></div>`}</div>
       <h2>${esc(l.title)}</h2><div class="big">${priceMain}</div>
       ${tiers.length ? `<div class="tiers"><b>Quantity prices</b>${tiers.map(t => `<div><span>${t.min_qty}+ items</span><b>${fmt(t.price, l.cur)} each</b></div>`).join('')}</div>` : ''}
@@ -3867,12 +4268,12 @@ const ACT = {
       ${rows.length ? `<div class="specs">${rows.map(([k, v]) => `<div><span>${esc(k)}</span><b>${esc(String(v))}</b></div>`).join('')}</div>` : ''}
       <p style="white-space:pre-wrap">${esc(l.desc)}</p>
       <button class="sel" data-a="store" data-id="${l.sid}" style="display:flex;gap:10px;align-items:center;text-align:start;width:100%">${avOf(l.sid, 36)}<div><b>${esc(l.who)}</b> <small>· Visit store</small><div class="ls" id="selrate">${esc(l.cat)}</div></div></button>
-      ${mine ? `<button class="btn" data-a="sold" data-id="${l.id}">Mark as sold</button><button class="btn alt red" data-a="pdellist" data-id="${l.id}">🗑️ Delete listing</button>` : `${canBuy ? `<button class="btn" data-a="buynow" data-id="${l.id}">Buy now</button><button class="btn alt" data-a="cartadd" data-id="${l.id}">🛒 Add to cart</button>` : ''}
+      ${mine ? `<button class="btn" data-a="boost" data-id="${l.id}">🚀 Promote this listing</button><button class="btn alt" data-a="sold" data-id="${l.id}">Mark as sold</button><button class="btn alt red" data-a="pdellist" data-id="${l.id}">🗑️ Delete listing</button>` : `${!mine && l.kind === 'rental' ? `<div class="note"><b>${fmt(l.rentDay || 0, l.cur)} per day</b> · refundable deposit ${fmt(l.deposit || 0, l.cur)}. Rent and deposit are held safely until the item comes back.</div><button class="btn" data-a="rentreq" data-id="${l.id}">📅 Request to rent</button>` : ''}${canBuy ? `<button class="btn" data-a="buynow" data-id="${l.id}">Buy now</button><button class="btn alt" data-a="cartadd" data-id="${l.id}">🛒 Add to cart</button>` : ''}
         ${l.opt === 'negotiable' ? `<button class="btn alt" data-a="offer" data-id="${l.id}">Make an offer</button>` : ''}${l.opt === 'auction' ? `<button class="btn alt" data-a="bid" data-id="${l.id}">Place bid</button>` : ''}
         ${out ? '<div class="note">Out of stock. You can still message the seller.</div>' : ''}
         <div class="row2"><button class="btn alt" data-a="rfqfor" data-id="${l.id}">Request a quote</button><button class="btn alt" data-a="msgseller" data-id="${l.id}">Contact seller</button></div>
         <button class="btn alt" data-a="save" data-id="${l.id}">${S.saved.has(l.id) ? 'Saved' : 'Save'}</button>
-        <div class="row2"><button class="btn alt" data-a="wladd" data-id="${l.id}">💝 Add to list</button><button class="btn alt" data-a="cmp" data-id="${l.id}">⚖️ Compare similar</button></div>
+        <div class="row2">${l.lat != null ? `<button class="btn alt" data-a="viewmap" data-id="${l.id}">📍 View on map</button>` : ''}<button class="btn alt" data-a="wladd" data-id="${l.id}">💝 Add to list</button><button class="btn alt" data-a="cmp" data-id="${l.id}">⚖️ Compare similar</button></div>
         <button class="btn alt" data-a="pwatch" data-id="${l.id}">${S.watch.has(l.id) ? '🔕 Stop watching' : '🔔 Watch price and stock'}</button>`}`);
     if (!mine) sb.rpc('seller_stats', { p_seller: l.sid }).then(({ data }) => { const r = data && data[0], el = $('#selrate'); if (el && r && r.reviews > 0) el.textContent = '★ ' + r.avg_rating + ' · ' + r.reviews + ' review' + (r.reviews === 1 ? '' : 's') + ' · ' + l.cat; });
   },
@@ -4011,7 +4412,7 @@ const ACT = {
   },
   golive: () => openGoLive(),
   lvstart: () => startLive(),
-  livewatch: (id, el) => watchLive(id, el.dataset.h),
+  livewatch: (id, el) => { closeLiveFeed(); watchLive(id, el.dataset.h); },
   lvleave: () => leaveLive(),
   lvend: async () => {
     const L = S.live; if (!L || L.role !== 'host') return; if (!confirm('End your live now?')) return;
@@ -4021,9 +4422,9 @@ const ACT = {
     await leaveLive(); toast('Live ended: ' + Math.floor(secs / 60) + ':' + String(secs % 60).padStart(2, '0') + ', up to ' + peak + ' watching' + (saved ? '. Saved to My lives' : ''));
   },
   lvsend: async () => {
-    const L = S.live, i = $('#lvi'), v = i && i.value.trim(); if (!L || !v) return; i.value = '';
-    const { error } = await sb.from('live_messages').insert({ stream_id: L.id, user_id: S.user.id, body: v });
-    if (error) { i.value = v; toast('Could not send'); }
+    const L = S.live, i = $('#lvi'); if (!L || !i) return; const t = i.value.trim(); if (!t) return; i.value = '';
+    const { error } = await sb.from('live_messages').insert({ stream_id: L.id, user_id: S.user.id, body: t.slice(0, 200) });
+    if (error) { i.value = t; return toast(error.code === '42501' ? (L.mode === 'followers' ? 'Only followers can chat in this live' : 'Slow mode is on. Wait a few seconds.') : 'Message not sent'); }
   },
   lvheart: () => { const L = S.live; if (!L || Date.now() - lastHeart < 150) return; lastHeart = Date.now(); floatHeart(); try { L.ch.send({ type: 'broadcast', event: 'heart', payload: {} }); } catch (e) {} },
   lvgift: () => { const L = S.live; if (L && L.role === 'viewer') openGift(L.host, 'profile', null); },
@@ -4221,16 +4622,17 @@ const ACT = {
   garq: (id, el) => groupDecide(el.dataset.g, id, true),
   garn: (id, el) => groupDecide(el.dataset.g, id, false),
   gsend: async () => {
+    setTimeout(() => { S.gReply = null; paintGReply(); }, 0);
     const i = $('#gi'), v = i && i.value.trim(), G = S.g; if (!v || !G) return;
     i.value = ''; const tmp = { uid: S.user.id, t: v, at: new Date().toISOString() }; G.msgs.push(tmp); paintGroupMsgs();
-    const { data, error } = await sb.from('group_messages').insert({ group_id: G.id, sender_id: S.user.id, body: v }).select('id,created_at').single();
+    const { data, error } = await sb.from('group_messages').insert({ reply_to: (S.gReply && S.gReply.id) || null,  group_id: G.id, sender_id: S.user.id, body: v }).select('id,created_at').single();
     if (error) { G.msgs.splice(G.msgs.indexOf(tmp), 1); paintGroupMsgs(); i.value = v; return toast('Message not sent'); }
     tmp.id = data.id; tmp.at = data.created_at; paintGroupMsgs();
   },
   gmmenu: id => {
     const G = S.g; if (!G) return; const m = G.msgs.find(x => String(x.id) === String(id)); if (!m || m.del) return;
     const mine = m.uid === S.user.id, admin = !!(G.me && G.me.status === 'active' && (G.me.role === 'owner' || G.me.role === 'admin')), textual = m.t && !SHARE_RE.test(m.t);
-    sheet(`<h2>Message</h2>${textual ? `<button class="optrow" data-a="gmcopy" data-id="${m.id}">Copy text</button>` : ''}
+    sheet(`<h2>Message</h2><div class="qemo big">${GRX.map(e => `<button data-a="gmreact" data-id="${m.id}" data-e="${e}">${e}</button>`).join('')}</div><button class="optrow" data-a="gmreply" data-id="${m.id}">Reply</button>${textual ? `<button class="optrow" data-a="gmcopy" data-id="${m.id}">Copy text</button>` : ''}
       ${mine && textual ? `<button class="optrow" data-a="gmedit" data-id="${m.id}">Edit</button>` : ''}
       ${mine || admin ? `<button class="optrow red" data-a="gmhide" data-id="${m.id}">🗑️ Delete for me</button><button class="optrow red" data-a="gmdel" data-id="${m.id}">🗑️ Delete for everyone</button>` : ''}`);
   },
@@ -4391,6 +4793,7 @@ const ACT = {
         <button class="optrow" data-a="ptr" data-id="${p.id}">See translation</button>
         <button class="optrow" data-a="pedit" data-id="${p.id}">Edit post</button>
         <button class="optrow" data-a="pcm" data-id="${p.id}">${p.cmOn === false ? '💬 Turn on comments' : '🚫 Turn off comments'}</button>
+        <button class="optrow" data-a="paud" data-id="${p.id}">👥 Who can comment</button>
         <button class="optrow" data-a="prx" data-id="${p.id}">☺ Choose allowed reactions</button>
         <button class="optrow" data-a="ptag" data-id="${p.id}">🏷️ Tag people in photos</button>
         <button class="optrow" data-a="pcollab" data-id="${p.id}">🤝 Invite a collaborator</button>
@@ -4458,7 +4861,7 @@ const ACT = {
       <div class="cin" style="margin-top:12px"><input id="vci" maxlength="1000" placeholder="Write a comment"><button class="send" data-a="vaddcmt" data-id="${id}" aria-label="Send comment">${I.send}</button></div>`);
     await paintVComments(id);
   },
-  vaddcmt: async id => {
+  vaddcmt_old: async id => {
     const el = $('#vci'), v = el.value.trim(); if (!v) return;
     const { error } = await sb.from('video_comments').insert({ video_id: id, user_id: S.user.id, content: v });
     if (error) return toast('Could not comment');
@@ -4554,7 +4957,7 @@ const ACT = {
     const el = $('#ci' + id), v = el.value.trim(); if (!v) return;
     const parent = S.replyC && S.replyC.p === +id ? S.replyC.id : null;
     const { data, error } = await sb.from('comments').insert({ post_id: +id, user_id: S.user.id, content: v, parent_id: parent }).select('id,created_at').single();
-    if (error) return toast('Could not comment');
+    if (error) return toast(error.code === '42501' ? 'The author limited who can comment on this post' : 'Could not comment');
     const p = findPost(id); if (p) p.cm.push({ id: data.id, uid: S.user.id, w: nameOf(S.user.id), t: v, pid: parent, ed: false, at: data.created_at });
     S.replyC = null; saveMentions(v, +id); hideMbar();
     S.open.add(+id); repaint();
@@ -4701,13 +5104,17 @@ const ACT = {
         <div class="fld"><label>Price range (optional)</label><div class="lkrow"><input id="spmin" type="number" inputmode="decimal" min="0" placeholder="From"><input id="spmax" type="number" inputmode="decimal" min="0" placeholder="To"></div></div>
         <div class="fld"><label>Quantity discounts (optional)</label>${[0, 1, 2].map(i => `<div class="lkrow"><input id="stq${i}" type="number" inputmode="numeric" min="2" placeholder="From quantity"><input id="stp${i}" type="number" inputmode="decimal" min="0" placeholder="Price each"></div>`).join('')}</div>
         <div class="fld"><label>Sample price and preparation time</label><div class="lkrow"><input id="ssamp" type="number" inputmode="decimal" min="0" placeholder="Sample price"><input id="sprep" type="number" inputmode="numeric" min="0" max="120" placeholder="Days to prepare"></div></div>
-        <div class="fld"><label>Specifications (optional)</label>${[0, 1, 2, 3].map(i => `<div class="lkrow"><input id="sak${i}" maxlength="30" placeholder="e.g. Color"><input id="sav${i}" maxlength="60" placeholder="e.g. Brown"></div>`).join('')}</div>
+        <div class="fld"><label>Discount (optional)</label><div class="lkrow"><input id="sdisc" type="number" inputmode="numeric" min="0" max="90" placeholder="Percent off"><input id="sdiscu" type="date" aria-label="Discount ends"></div></div>
+        <div class="fld"><label>Listing type</label><select id="skind"><option value="sale">For sale</option><option value="rental">For rent (car, house, camera...)</option></select><div class="lkrow" style="margin-top:8px"><input id="srent" type="number" inputmode="decimal" min="0" placeholder="Rent per day (ETB)"><input id="sdep" type="number" inputmode="decimal" min="0" placeholder="Security deposit (ETB)"></div></div>
+        <div class="fld"><label>Where is the item?</label><button class="btn alt" type="button" id="pinbtn" data-a="pinloc">📍 Pin the location on the map</button></div>
+      <div class="fld"><label>Specifications (optional)</label>${[0, 1, 2, 3].map(i => `<div class="lkrow"><input id="sak${i}" maxlength="30" placeholder="e.g. Color"><input id="sav${i}" maxlength="60" placeholder="e.g. Brown"></div>`).join('')}</div>
       </details>
       <button class="btn" id="pubbtn" data-a="publish">Publish item</button>`);
     bindUpload({ edit: true });
   },
   sopt: id => { S.sellOpt = id; document.querySelectorAll('#so button').forEach(b => b.classList.toggle('on', b.dataset.id === id)); },
   publish: async () => {
+    if (!S.draft) return toast('Add at least one real photo of your item');
     const title = $('#st').value.trim(), price = parseFloat($('#sp').value);
     if (!title) return toast('Add a title');
     if (!(price >= 0)) return toast('Add a price');
@@ -4935,6 +5342,7 @@ function layers() {
   if (S.gc) L.push('gcall');
   if ($('#cpanel')) L.push('cpanel');
   if ($('#recov')) L.push('recov');
+  if ($('#lfeed')) L.push('lfeed');
   if (on('viewer')) L.push('viewer');
   const ov = $('#over') && $('#over').innerHTML.trim() ? Math.max(1, S.ovStack.length) : 0;
   for (let i = 0; i < ov; i++) L.push('over');
@@ -4954,6 +5362,7 @@ function closeTop(name) {
   if (name === 'gcall') { toast('Tap Leave to leave the call'); return false; }
   if (name === 'cpanel') { closeCpanel(); return true; }
   if (name === 'recov') { closeRecorder(); return true; }
+  if (name === 'lfeed') { closeLiveFeed(); return true; }
   if (name === 'viewer') { closeViewer(); return true; }
   if (name === 'over') {
     clearInterval(S.gpoll); clearInterval(S.poll); S.openThread = null; stopRecCancel(); S.reply = null; S.editM = null;
@@ -5125,6 +5534,7 @@ function publicBase() {
   return u ? u.replace(/\/?$/, '/') : location.origin + location.pathname;
 }
 async function boot() {
+  try { const tm = /^#t=([0-9a-f]{20,40})$/i.exec(location.hash || ''); if (tm) setTimeout(() => openTripPublic(tm[1]), 300); } catch (e) {}
   const hm = location.hash.match(/^#v=([0-9a-f-]{36})$/i); if (hm) S.focusVideo = hm[1];
   const hp = location.hash.match(/^#p=([0-9]{1,15})$/); if (hp) S.focusPost = hp[1];
   const hr = location.hash.match(/^#(c|u|call|n)=/); if (hr) S.pendingRoute = location.hash;
